@@ -1,0 +1,120 @@
+"""Windows smoke test of the actual portable EXE. Invoke from repo root."""
+
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+import pymupdf as fitz
+import win32con
+import win32gui
+import win32process
+from docx import Document
+from openpyxl import Workbook, load_workbook
+from PIL import Image
+from pptx import Presentation
+from psd_tools import PSDImage
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from test_engine import make_dng
+
+from forma.jobs import run
+
+
+def desktop(exe):
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = win32con.SW_HIDE
+    proc = subprocess.Popen([str(exe)], startupinfo=startup)
+    start = time.monotonic()
+    try:
+
+        def enum(h, found):
+            if win32process.GetWindowThreadProcessId(h)[1] == proc.pid:
+                if win32gui.GetWindowText(h).startswith("Forma  ·  文件处理"):
+                    found.append(h)
+
+        found = []
+        while time.monotonic() - start < 35 and proc.poll() is None:
+            win32gui.EnumWindows(enum, found)
+            if found:
+                break
+            time.sleep(0.1)
+        assert found, "Did not find desktop window"
+        print("Window", win32gui.GetWindowText(found[0]), round(time.monotonic() - start, 2), flush=True)
+        win32gui.PostMessage(found[0], win32con.WM_CLOSE, 0, 0)
+        assert proc.wait(10) == 0
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait()
+
+
+def check(exe, root):
+    def convert(p, t, **opts):
+        start = time.monotonic()
+        result = run(
+            dict(paths=[str(p)], name="混合 文件", target=t, folder=str(root), options=opts), timeout=90
+        )
+        print(p.suffix, t, round(time.monotonic() - start, 2), result["bytes"], flush=True)
+        return Path(result["paths"][0])
+
+    src = root / "彩色.png"
+    Image.new("RGBA", (256, 180), (64, 170, 30, 192)).save(src)
+    assert run(dict(paths=[str(src)], target="probe"))["items"][0]["kind"] == "png"
+    for t in ("jpg", "webp", "avif", "tiff", "ico"):
+        with Image.open(convert(src, t)) as im:
+            im.load()
+    if (exe.parent / "HEIF/HEIF.exe").exists():
+        heic = convert(src, "heic")
+        assert Image.open(heic).size == (256, 180)
+        assert Image.open(convert(heic, "png")).size == (256, 180)
+    psd = root / "a.psd"
+    PSDImage.frompil(Image.new("RGB", (50, 50), "green")).save(psd)
+    assert Image.open(convert(psd, "png")).getpixel((5, 5))[:3] == (0, 128, 0)
+    dng = root / "a.dng"
+    make_dng(dng)
+    assert Image.open(convert(dng, "png")).size == (128, 64)
+    pdf = convert(src, "pdf", newpw="test")
+    assert fitz.open(pdf).needs_pass
+    assert not fitz.open(convert(pdf, "pdf", pw="test")).needs_pass
+    d = fitz.open()
+    p = d.new_page()
+    p.insert_text((50, 100), "FORM 2026", fontsize=40)
+    p.insert_text((50, 180), "中文测试", fontname="china-s", fontsize=40)
+    p.get_pixmap(matrix=fitz.Matrix(2, 2)).save(src)
+    text = convert(convert(src, "pdf"), "txt", ocr=1).read_text(encoding="utf-8")
+    assert "2026" in text and "中文" in text.replace(" ", "")
+    md = root / "文档.md"
+    md.write_text("# Forma 中文\n\nText", encoding="utf8")
+    word = convert(md, "docx")
+    assert "中文" in Document(word).paragraphs[0].text
+    if (exe.parent / "LibreOffice/program/soffice.exe").exists():
+        book = Workbook()
+        book.active.append(["Forma", "中文", 234])
+        x = root / "表格.xlsx"
+        book.save(x)
+        ppt = Presentation()
+        ppt.slides.add_slide(ppt.slide_layouts[0]).shapes.title.text = "Forma 中文"
+        deck = root / "演示文稿.pptx"
+        ppt.save(deck)
+        for file in (word, x, deck):
+            doc = convert(file, "pdf")
+            with fitz.open(doc) as d:
+                content = d[0].get_text().replace(" ", "").replace("\n", "")
+                assert "Forma" in content and "中文" in content, content
+            if file == word:
+                assert "Forma" in "".join(p.text for p in Document(convert(doc, "docx")).paragraphs)
+        assert load_workbook(convert(convert(x, "ods"), "xlsx")).active["B1"].value == "中文"
+    print("BUNDLE OK", flush=True)
+
+
+if __name__ == "__main__":
+    exe = Path(sys.argv[1]).resolve()
+    assert exe.is_file()
+    desktop(exe)
+    with tempfile.TemporaryDirectory(prefix="QA-中文 ") as tmp:
+        with patch.object(sys, "executable", str(exe)), patch.object(sys, "frozen", True, create=True):
+            check(exe, Path(tmp))

@@ -1,0 +1,8 @@
+.........
+============================= slowest 5 durations =============================
+8.27s call     tests/test_ui.py::test_batch
+6.52s call     tests/test_ui.py::test_pdf_scope_undo_preview
+5.62s call     tests/test_ui.py::test_pdf_workspace
+4.60s call     tests/test_ui.py::test_selection_and_new_batch
+3.97s call     tests/test_ui.py::test_unsaved_adjustments
+9 passed in 51.35s

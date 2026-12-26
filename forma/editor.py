@@ -1,0 +1,778 @@
+"""Non-destructive layer settings with copy-on-write pixel history."""
+
+from dataclasses import dataclass, replace
+from io import BytesIO
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps, ImageQt
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QImage,
+    QKeySequence,
+    QPainter,
+    QPen,
+    QPixmap,
+    QShortcut,
+)
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QCheckBox,
+    QColorDialog,
+    QDialog,
+    QFontComboBox,
+    QGraphicsScene,
+    QGraphicsView,
+    QInputDialog,
+    QListWidget,
+    QListWidgetItem,
+    QPlainTextEdit,
+    QSlider,
+    QWidget,
+)
+
+from .images import edit
+from .widgets import (
+    box,
+    btn,
+    combo,
+    fold,
+    icon,
+    lbl,
+    panel,
+    probe,
+    row,
+    scroll,
+    spin,
+    warn,
+)
+
+
+@dataclass(frozen=True)
+class Layer:
+    im: Image.Image
+    name: str
+    visible: bool = True
+    opacity: int = 100
+
+
+def flatten(layers, limit=0):
+    w, h = layers[0].im.size
+    scale = min(1, limit / max(w, h)) if limit else 1
+    dims = max(1, int(w * scale)), max(1, int(h * scale))
+    base = Image.new("RGBA", dims)
+    for layer in layers:
+        if not layer.visible:
+            continue
+        im = layer.im
+        if im.size != dims:
+            im = im.resize(dims, Image.Resampling.BILINEAR)
+        if layer.opacity < 100:
+            im = im.copy()
+            im.putalpha(im.getchannel("A").point(lambda a: a * layer.opacity / 100))
+        base.alpha_composite(im)
+    return base
+
+
+def adjust(im, values, mode, scale=1):
+    if not any(values) and not mode:
+        return im
+    alpha = im.getchannel("A")
+    im = im.convert("RGB")
+    bri, con, exp, sat, temp, tint, sharp, blur = values
+    if exp:
+        im = im.point(lambda a: a * 2 ** (exp / 50))
+    for op, value in [
+        (ImageEnhance.Brightness, bri),
+        (ImageEnhance.Contrast, con),
+        (ImageEnhance.Color, sat),
+        (ImageEnhance.Sharpness, sharp),
+    ]:
+        if value:
+            im = op(im).enhance(1 + value / 100)
+    if temp or tint:
+        im = Image.merge(
+            "RGB",
+            tuple(
+                band.point(lambda v: v + delta)
+                for band, delta in zip(im.split(), [temp * 0.65, -tint * 0.65, -temp * 0.65])
+            ),
+        )
+    if blur:
+        im = im.filter(ImageFilter.GaussianBlur(blur * 0.15 * scale))
+    if mode == 1:
+        im = ImageOps.grayscale(im).convert("RGB")
+    elif mode == 2:
+        im = ImageOps.invert(im)
+    elif mode == 3:
+        im = ImageOps.colorize(ImageOps.grayscale(im), "#271b17", "#ffecbe")
+    elif mode == 4:
+        im = ImageOps.autocontrast(im)
+    im.putalpha(alpha)
+    return im
+
+
+class Canvas(QGraphicsView):
+    def __init__(self, editor):
+        super().__init__()
+        self.ed = editor
+        s = QGraphicsScene(self)
+        self.setScene(s)
+        tile = QPixmap(24, 24)
+        tile.fill(QColor("#d3d9db"))
+        q = QPainter(tile)
+        for i in (0, 12):
+            q.fillRect(i, i, 12, 12, QColor("#ebedef"))
+        q.end()
+        self.setBackgroundBrush(QBrush(tile))
+        self.setStyleSheet("border:0;border-radius:10px;")
+        self.item = s.addPixmap(QPixmap())
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setRenderHint(QPainter.SmoothPixmapTransform)
+        self.start = None
+        self.guide = None
+        self.fitmode = True
+
+    def display(self, im, full):
+        self.item.setPixmap(QPixmap.fromImage(ImageQt.ImageQt(im)))
+        self.item.setScale(full[0] / im.width)
+        self.setSceneRect(0, 0, *full)
+        if self.fitmode:
+            self.fit()
+
+    def fit(self):
+        self.fitmode = True
+        self.fitInView(self.sceneRect(), Qt.KeepAspectRatio)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.fitmode:
+            self.fit()
+
+    def zoom(self, f):
+        if 0.007 < self.transform().m11() * f < 40:
+            self.fitmode = False
+            self.scale(f, f)
+
+    def wheelEvent(self, e):
+        self.zoom(1.18 if e.angleDelta().y() > 0 else 1 / 1.18)
+
+    def point(self, e):
+        p = self.mapToScene(e.position().toPoint())
+        return int(p.x()), int(p.y())
+
+    def mousePressEvent(self, e):
+        if not self.ed.layers or self.ed.tool == "hand" or e.button() != Qt.LeftButton:
+            return super().mousePressEvent(e)
+        x, y = self.point(e)
+        if not (0 <= x < self.sceneRect().width() and 0 <= y < self.sceneRect().height()):
+            return
+        self.start = x, y
+        self.points = [self.start]
+        if self.ed.tool in ("text", "pick"):
+            self.mouseReleaseEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self.start is None:
+            return super().mouseMoveEvent(e)
+        p = self.point(e)
+        self.points.append(p)
+        if self.ed.tool in ("brush", "erase"):
+            if not self.guide:
+                self.guide = self.scene().createItemGroup([])
+            line = self.scene().addLine(
+                *self.points[-2],
+                *p,
+                QPen(
+                    QColor(self.ed.color if self.ed.tool == "brush" else "#999999"),
+                    self.ed.pen.value(),
+                    Qt.SolidLine,
+                    Qt.RoundCap,
+                ),
+            )
+            self.guide.addToGroup(line)
+        elif self.ed.tool == "move":
+            self.item.setPos(p[0] - self.start[0], p[1] - self.start[1])
+        else:
+            if self.guide:
+                self.scene().removeItem(self.guide)
+            rect = QRectF(QPointF(*self.start), QPointF(*p)).normalized()
+            if self.ed.tool == "crop":
+                rect = QRectF(*self.ed.bounds(self.start, p, True, True))
+            draw = self.scene().addEllipse if self.ed.tool == "oval" else self.scene().addRect
+            self.guide = draw(rect, QPen(QColor("#1d8364"), 0, Qt.DashLine))
+
+    def mouseReleaseEvent(self, e):
+        if self.start is None:
+            return super().mouseReleaseEvent(e)
+        if self.guide:
+            self.scene().removeItem(self.guide)
+            self.guide = None
+        self.item.setPos(0, 0)
+        a, self.start = self.start, None
+        self.ed.perform(a, self.point(e), self.points)
+
+
+class Editor(QWidget):
+    def __init__(self, host):
+        super().__init__()
+        self.host = host
+        self.layers = []
+        self.saved = None
+        self.tones = (0,) * 9
+        self.adjusting = False
+        self.undo = []
+        self.redo = []
+        self.index = 0
+        self.color = "#e55434"
+        self.tool = "brush"
+        self.busy = False
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.render)
+        lay = box(self)
+        self.info = lbl("", "muted")
+        self.openbtn = btn("换一张", lambda: host.choose("image"))
+        self.openbtn.hide()
+        self.export = btn("保存图片", self.save, "primary")
+        self.compare = btn("按住看原图", None)
+        self.compare.pressed.connect(lambda: self.view.display(self.original, self.original.size))
+        self.compare.released.connect(lambda: self.render(True))
+        lay.addWidget(
+            row(
+                lbl("编辑图片", "title"),
+                self.openbtn,
+                None,
+                self.info,
+                self.export,
+            )
+        )
+        self.work = QWidget()
+        grid = box(self.work, True)
+        self.tools = QButtonGroup(self)
+        toolpanel, left = panel(m=5, g=1)
+        toolbar = scroll(toolpanel, 98)
+        grid.addWidget(toolbar)
+        for key, text in zip(
+            "move hand crop brush erase text rect oval mosaic blur pick".split(),
+            "移动 平移 裁剪 画笔 橡皮 文字 矩形 椭圆 马赛克 模糊 取色".split(),
+        ):
+            b = btn(text, lambda k=key: self.set_tool(k))
+            b.setIcon(icon(key))
+            b.setCheckable(True)
+            b.setObjectName("tool")
+            b.setText(" " + text)
+            self.tools.addButton(b)
+            left.addWidget(b)
+            if key == self.tool:
+                b.setChecked(True)
+        left.addStretch()
+        mid = QWidget()
+        center = box(mid)
+        self.view = Canvas(self)
+        self.view.setMinimumWidth(230)
+        self.back = btn("撤销", self.go_back, pic="undo")
+        self.forward = btn("重做", self.go_forward, pic="redo")
+        center.addWidget(row(self.back, self.forward, None, self.compare))
+        center.addWidget(self.view, 1)
+        self.hint = lbl("", "muted", True)
+        self.hint.setMinimumWidth(94)
+        center.addWidget(
+            row(
+                self.hint,
+                None,
+                btn("−", lambda: self.view.zoom(0.8)),
+                btn("适应", self.view.fit),
+                btn("＋", lambda: self.view.zoom(1.25)),
+            )
+        )
+        grid.addWidget(mid, 1)
+        right, props = panel(m=12)
+        self.toolspec = lbl("画笔", "h2")
+        props.addWidget(self.toolspec)
+        self.pen = spin(12, 1000, " 像素", 1)
+        self.colorbtn = btn(self.color, self.pick_color)
+        self.swatch(self.color)
+        props.addWidget(row(self.colorbtn, self.pen))
+        self.ratio = combo(["自由裁剪", "1 : 1", "4 : 3", "3 : 2", "16 : 9", "9 : 16"])
+        props.addWidget(self.ratio)
+        self.fontbox = QFontComboBox()
+        self.fontbox.setCurrentFont(QFont("Microsoft YaHei"))
+        self.fontbox.setMaximumWidth(184)
+        self.fontsize = spin(48, 1500, " 像素", 1)
+        props.addWidget(self.fontbox)
+        props.addWidget(self.fontsize)
+        layers = QWidget()
+        layer_ui = box(layers)
+        self.list = QListWidget()
+        self.list.setFixedHeight(107)
+        self.list.currentRowChanged.connect(self.select)
+        self.list.itemChanged.connect(self.toggle)
+        layer_ui.addWidget(self.list)
+        self.raisebtn = btn("上移", lambda: self.reorder(1))
+        self.lowerbtn = btn("下移", lambda: self.reorder(-1))
+        self.deletebtn = btn("删除", self.remove, "quiet")
+        layer_ui.addWidget(row(self.raisebtn, self.lowerbtn, self.deletebtn))
+        self.opacity = spin(100, 100, " %")
+        self.opacity.valueChanged.connect(self.alpha)
+        layer_ui.addWidget(row("不透明度", None, self.opacity))
+        transforms = QWidget()
+        geom = box(transforms)
+        self.w = spin(1, 30000, "", 1)
+        self.h = spin(1, 30000, "", 1)
+        for dim in (self.w, self.h):
+            dim.setFixedWidth(87)
+        geom.addWidget(row("宽", self.w, "高", self.h))
+        self.lock = QCheckBox("保持原图比例")
+        self.lock.setChecked(True)
+        self.w.valueChanged.connect(lambda v: self.link(True))
+        self.h.valueChanged.connect(lambda v: self.link(False))
+        geom.addWidget(self.lock)
+        geom.addWidget(
+            row(
+                btn("缩放图片", lambda: self.resize_all(False)),
+                btn("调整画布", lambda: self.resize_all(True)),
+            )
+        )
+        geom.addWidget(
+            row(
+                btn("右转 90°", lambda: self.transform(Image.Transpose.ROTATE_270)),
+                btn("左右翻转", lambda: self.transform(Image.Transpose.FLIP_LEFT_RIGHT)),
+            )
+        )
+        geom.addWidget(
+            row(
+                btn("上下翻转", lambda: self.transform(Image.Transpose.FLIP_TOP_BOTTOM)),
+                btn("加边框", self.border),
+            )
+        )
+        props.addWidget(row(btn("添加图片", self.overlay), btn("新建图层", self.add)))
+        fold(props, "尺寸和方向", transforms, True)
+        controls = QWidget()
+        tone = box(controls)
+        self.filter = combo(["原色", "黑白", "反色", "暖棕", "自动对比"])
+        self.filter.currentIndexChanged.connect(self.schedule)
+        tone.addWidget(self.filter)
+        self.sliders = []
+        for title in "亮度 对比度 曝光 饱和度 冷暖 色调 锐化 模糊".split():
+            slider = QSlider(Qt.Horizontal)
+            slider.setRange(0 if title in ("锐化", "模糊") else -100, 100)
+            slider.setValue(0)
+            value = lbl("0", "muted")
+            value.setFixedWidth(32)
+            slider.valueChanged.connect(lambda v, w=value: w.setText(str(v)))
+            slider.valueChanged.connect(self.schedule)
+            slider.sliderReleased.connect(self.finish_slider)
+            tone.addWidget(row(title, slider, value))
+            self.sliders.append(slider)
+        tone.addWidget(row(btn("重置", self.reset), btn("应用调色", self.apply_adjust)))
+        fold(props, "调色和滤镜", controls)
+        self.layers_button = fold(props, "图层", layers)
+        props.addWidget(btn("去掉选中的背景色", self.cut))
+        self.meta_btn = btn("查看拍摄信息", self.exif, "link")
+        props.addWidget(self.meta_btn)
+        props.addStretch()
+        grid.addWidget(scroll(right, 267))
+        lay.addWidget(self.work, 1)
+        self.empty = host.drop("打开要编辑的图片", "裁剪、调色、添加文字或水印，导出为新图片。", "image")
+        lay.addWidget(self.empty, 1)
+        self.work.hide()
+        self.export.hide()
+        self.set_tool("brush")
+        for key, fn in [("Ctrl+Z", self.go_back), ("Ctrl+Y", self.go_forward), ("Ctrl+S", self.save)]:
+            sh = QShortcut(QKeySequence(key), self)
+            sh.setContext(Qt.WidgetWithChildrenShortcut)
+            sh.activated.connect(fn)
+
+    def state(self):
+        return (
+            tuple(id(l) for l in self.layers),
+            self.filter.currentIndex(),
+            tuple(s.value() for s in self.sliders),
+        )
+
+    def dirty(self):
+        return bool(self.layers and self.saved != self.state())
+
+    def open(self, paths, result=None):
+        if self.dirty() and not self.host.confirm("当前图片还没保存，放弃更改并打开另一张吗？"):
+            return
+        r = result or probe(self, [paths[0]], "image")
+        if not r:
+            return
+        self.source = paths[0]
+        self.original = Image.open(BytesIO(r["previews"]["image"])).convert("RGBA")
+        self.meta = r["items"][0]["meta"]
+        self.meta_btn.setVisible(bool(self.meta))
+        self.openbtn.show()
+        self.layers_button.setChecked(False)
+        self.layers = [Layer(self.original, "原图")]
+        self.index = 0
+        self.undo.clear()
+        self.redo.clear()
+        self.restore_tones((0,) * 9)
+        self.saved = self.state()
+        self.empty.hide()
+        self.work.show()
+        self.export.show()
+        self.sync(True)
+        QTimer.singleShot(0, self.view.fit)
+        if len(paths) > 1:
+            self.overlay(paths[1:])
+
+    def check(self, dims, n):
+        w, h = dims
+        if w * h > 24_000_000 or w * h * n > 80_000_000 or n > 40 or max(w, h) > 30000:
+            warn(self, "编辑画布上限 2400 万像素、40 层，所有图层合计最多 8000 万像素")
+            return False
+        return True
+
+    def restore_tones(self, tones):
+        self.busy = True
+        self.tones = tones
+        self.filter.setCurrentIndex(tones[0])
+        for slider, v in zip(self.sliders, tones[1:]):
+            slider.setValue(v)
+        self.busy = False
+        self.adjusting = False
+
+    def checkpoint(self):
+        self.undo.append((self.layers, self.index, self.tones))
+        self.redo.clear()
+        self.adjusting = False
+        while len(self.undo) > 1:
+            unique = {id(x.im): x.im for group, _, _ in self.undo for x in group}
+            if len(self.undo) <= 40 and sum(i.width * i.height for i in unique.values()) <= 110_000_000:
+                break
+            self.undo.pop(0)
+        self.back.setEnabled(True)
+        self.forward.setEnabled(False)
+
+    def commit(self, layers, index=None, clear_tone=False):
+        if not self.check(layers[0].im.size, len(layers)):
+            return
+        fit = layers[0].im.size != self.layers[0].im.size
+        self.checkpoint()
+        if clear_tone:
+            self.restore_tones((0,) * 9)
+        if len(layers) > len(self.layers):
+            self.layers_button.setChecked(True)
+        self.layers = layers
+        if index is not None:
+            self.index = index
+        self.sync(fit)
+
+    def restore_edit(self, source, dest):
+        if not source:
+            return
+        dest.append((self.layers, self.index, self.tones))
+        old = self.layers[0].im.size
+        self.layers, self.index, tones = source.pop()
+        self.restore_tones(tones)
+        self.sync(old != self.layers[0].im.size)
+
+    def go_back(self):
+        self.restore_edit(self.undo, self.redo)
+
+    def go_forward(self):
+        self.restore_edit(self.redo, self.undo)
+
+    def sync(self, fit=False):
+        self.busy = True
+        self.list.clear()
+        for l in reversed(self.layers):
+            item = QListWidgetItem(l.name)
+            item.setCheckState(Qt.Checked if l.visible else Qt.Unchecked)
+            self.list.addItem(item)
+        self.list.setCurrentRow(len(self.layers) - 1 - self.index)
+        self.opacity.setValue(self.layers[self.index].opacity)
+        w, h = self.layers[0].im.size
+        self.w.setValue(w)
+        self.h.setValue(h)
+        self.info.setText(f"{w} × {h} 像素")
+        self.layer_actions()
+        self.back.setEnabled(bool(self.undo))
+        self.forward.setEnabled(bool(self.redo))
+        self.busy = False
+        self.render(fit)
+
+    def select(self, row):
+        if self.busy or row < 0:
+            return
+        self.index = len(self.layers) - row - 1
+        self.busy = True
+        self.opacity.setValue(self.layers[self.index].opacity)
+        self.layer_actions()
+        self.busy = False
+
+    def layer_actions(self):
+        self.deletebtn.setVisible(len(self.layers) > 1)
+        self.raisebtn.setVisible(self.index < len(self.layers) - 1)
+        self.lowerbtn.setVisible(self.index > 0)
+
+    def toggle(self, item):
+        if self.busy:
+            return
+        i = len(self.layers) - 1 - self.list.row(item)
+        self.update_layer(i, visible=item.checkState() == Qt.Checked)
+
+    def alpha(self, v):
+        if not self.busy:
+            self.update_layer(self.index, opacity=v)
+
+    def update_layer(self, i, **changes):
+        layers = self.layers.copy()
+        layers[i] = replace(layers[i], **changes)
+        self.commit(layers, i)
+
+    def add(self):
+        name, ok = QInputDialog.getText(self, "新图层", "名称", text="图层 " + str(len(self.layers) + 1))
+        if ok and name:
+            self.commit(
+                self.layers + [Layer(Image.new("RGBA", self.layers[0].im.size), name)], len(self.layers)
+            )
+
+    def overlay(self, paths=None):
+        paths = paths or self.host.files()
+        for path in paths:
+            d = probe(self, [path], "image")
+            if not d:
+                continue
+            im = Image.open(BytesIO(d["previews"]["image"])).convert("RGBA")
+            canvas = Image.new("RGBA", self.layers[0].im.size)
+            percent, ok = QInputDialog.getInt(self, "叠加图片", "宽度占画布比例 (%)", 40, 1, 100)
+            if not ok:
+                continue
+            im = ImageOps.contain(im, (max(1, int(canvas.width * percent / 100)), canvas.height))
+            canvas.paste(im, ((canvas.width - im.width) // 2, (canvas.height - im.height) // 2))
+            self.commit(self.layers + [Layer(canvas, Path(path).stem)], len(self.layers))
+
+    def reorder(self, d):
+        j = self.index + d
+        if 0 <= j < len(self.layers):
+            layers = self.layers.copy()
+            layers.insert(j, layers.pop(self.index))
+            self.commit(layers, j)
+
+    def remove(self):
+        if len(self.layers) > 1:
+            layers = self.layers.copy()
+            layers.pop(self.index)
+            self.commit(layers, max(0, self.index - 1))
+
+    def swatch(self, s):
+        self.color = s
+        self.colorbtn.setText("颜色")
+        self.colorbtn.setToolTip(s)
+        self.colorbtn.setStyleSheet(f"border-left:14px solid {s};")
+
+    def pick_color(self):
+        c = QColorDialog.getColor(QColor(self.color), self)
+        if c.isValid():
+            self.swatch(c.name())
+
+    def set_tool(self, k):
+        self.tool = k
+        self.view.setDragMode(
+            QGraphicsView.DragMode.ScrollHandDrag if k == "hand" else QGraphicsView.DragMode.NoDrag
+        )
+        self.colorbtn.setVisible(k in ("brush", "rect", "oval", "text", "pick"))
+        self.ratio.setVisible(k == "crop")
+        self.fontbox.setVisible(k == "text")
+        self.fontsize.setVisible(k == "text")
+        self.pen.setVisible(k in ("brush", "erase", "rect", "oval", "blur", "mosaic"))
+        self.toolspec.setText(self.tools.checkedButton().text().strip())
+        self.hint.setText(
+            {
+                "crop": "拖动选区，松开裁剪所有图层",
+                "move": "拖动当前图层，移出画布的部分会被裁掉",
+                "text": "点击插入文字",
+                "pick": "点击取色，颜色可用于去背景",
+                "hand": "拖动画布，滚轮缩放",
+            }.get(k, "拖动绘制，滚轮缩放")
+        )
+
+    def bounds(self, a, b, crop=False, rect=False):
+        w, h = self.layers[0].im.size
+        x, y = max(0, min(a[0], b[0])), max(0, min(a[1], b[1]))
+        u, v = min(w, max(a[0], b[0])), min(h, max(a[1], b[1]))
+        ratio = [0, 1, 4 / 3, 1.5, 16 / 9, 9 / 16][self.ratio.currentIndex()]
+        if crop and ratio:
+            u = min(u, x + round((v - y) * ratio))
+            v = min(v, y + round((u - x) / ratio))
+        return (x, y, u - x, v - y) if rect else (x, y, u, v)
+
+    def perform(self, a, b, points):
+        k = self.tool
+        x, y, u, v = self.bounds(a, b, k == "crop")
+        if k == "pick":
+            color = self.composite().getpixel(a)
+            return self.swatch(QColor(*color).name())
+        if k not in ("brush", "erase", "text", "move") and (u <= x or v <= y):
+            return
+        if k == "crop":
+            return self.all(lambda im: im.crop((x, y, u, v)))
+        layer = self.layers[self.index]
+        if not layer.visible:
+            return warn(self, "请先勾选当前图层")
+        im = layer.im.copy()
+        pen = self.pen.value()
+        draw = ImageDraw.Draw(im)
+        if k == "move":
+            im = Image.new("RGBA", im.size)
+            im.paste(layer.im, (b[0] - a[0], b[1] - a[1]))
+        elif k in ("brush", "erase"):
+            c = self.color if k == "brush" else (0, 0, 0, 0)
+            draw.line(points + [b], fill=c, width=pen, joint="curve")
+            if pen > 1:
+                r = pen // 2
+                for px, py in (a, b):
+                    draw.ellipse((px - r, py - r, px + r, py + r), fill=c)
+        elif k in ("rect", "oval"):
+            fn = draw.rectangle if k == "rect" else draw.ellipse
+            fn((x, y, u - 1, v - 1), outline=self.color, width=pen)
+        elif k in ("blur", "mosaic"):
+            area = im.crop((x, y, u, v))
+            if k == "blur":
+                area = area.filter(ImageFilter.GaussianBlur(pen))
+            else:
+                area = area.resize(
+                    (max(1, (u - x) // pen), max(1, (v - y) // pen)), Image.Resampling.BOX
+                ).resize(area.size, Image.Resampling.NEAREST)
+            im.paste(area, (x, y))
+        elif k == "text":
+            text, ok = QInputDialog.getMultiLineText(self, "添加文字", "输入内容")
+            if not ok or not text:
+                return
+            font = self.fontbox.currentFont()
+            font.setPixelSize(self.fontsize.value())
+            q = QImage(*im.size, QImage.Format_RGBA8888)
+            q.fill(Qt.transparent)
+            p = QPainter(q)
+            p.setPen(QColor(self.color))
+            p.setFont(font)
+            p.drawText(QRectF(*a, im.width - a[0], im.height - a[1]), Qt.AlignTop | Qt.AlignLeft, text)
+            p.end()
+            im = Image.frombytes("RGBA", im.size, bytes(q.bits()))
+            return self.commit(self.layers + [Layer(im, text[:20])], len(self.layers))
+        self.update_layer(self.index, im=im)
+
+    def link(self, width):
+        if self.busy or not self.lock.isChecked() or not self.layers:
+            return
+        self.busy = True
+        w, h = self.layers[0].im.size
+        if width:
+            self.h.setValue(round(h * self.w.value() / w))
+        else:
+            self.w.setValue(round(w * self.h.value() / h))
+        self.busy = False
+
+    def all(self, fn):
+        self.commit([replace(l, im=fn(l.im)) for l in self.layers])
+
+    def resize_all(self, canvas):
+        dims = self.w.value(), self.h.value()
+        if not self.check(dims, len(self.layers)):
+            return
+
+        def change(im):
+            if not canvas:
+                return im.resize(dims, Image.Resampling.LANCZOS)
+            result = Image.new("RGBA", dims)
+            result.paste(im, ((dims[0] - im.width) // 2, (dims[1] - im.height) // 2))
+            return result
+
+        self.all(change)
+
+    def transform(self, op):
+        self.all(lambda im: im.transpose(op))
+
+    def border(self):
+        n, ok = QInputDialog.getInt(self, "边框", "边框宽度（像素）", 12, 1, 5000)
+        w, h = self.layers[0].im.size
+        if ok and self.check((w + 2 * n, h + 2 * n), len(self.layers)):
+            self.commit(
+                [
+                    replace(l, im=ImageOps.expand(l.im, n, self.color if i == 0 else (0, 0, 0, 0)))
+                    for i, l in enumerate(self.layers)
+                ]
+            )
+
+    def cut(self):
+        tol, ok = QInputDialog.getInt(
+            self, "纯色背景", "去除相近颜色的范围，数字越大，去掉的颜色越多", 25, 0, 255
+        )
+        if ok:
+            self.update_layer(
+                self.index,
+                im=edit(self.layers[self.index].im.copy(), dict(cut=True, key=self.color, tol=tol)),
+            )
+
+    def exif(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("拍摄信息 · 保存图片时移除")
+        w = QPlainTextEdit()
+        w.setPlainText("\n".join(f"{k}    {v}" for k, v in self.meta.items()) or "没有拍摄信息")
+        w.setReadOnly(True)
+        box(dialog, m=12).addWidget(w)
+        dialog.resize(500, 400)
+        dialog.exec()
+
+    def reset(self):
+        if any(self.tones):
+            self.checkpoint()
+            self.restore_tones((0,) * 9)
+            self.render()
+
+    def apply_adjust(self):
+        if not any(self.tones):
+            return
+        im = self.composite()
+        self.commit(
+            [replace(l, visible=False) for l in self.layers] + [Layer(im, "调色合成")],
+            len(self.layers),
+            clear_tone=True,
+        )
+
+    def schedule(self, *args):
+        if self.busy or not self.layers:
+            return
+        values = (self.filter.currentIndex(), *(s.value() for s in self.sliders))
+        if values == self.tones:
+            return
+        if not self.adjusting:
+            self.checkpoint()
+        self.adjusting = any(s.isSliderDown() for s in self.sliders)
+        self.tones = values
+        self.timer.start(48)
+
+    def finish_slider(self):
+        self.adjusting = False
+        self.timer.start(100)
+
+    def composite(self, limit=0):
+        im = flatten(self.layers, limit)
+        return adjust(
+            im,
+            [s.value() for s in self.sliders],
+            self.filter.currentIndex(),
+            im.width / self.layers[0].im.width,
+        )
+
+    def render(self, fit=False):
+        if not self.layers or self.compare.isDown():
+            return
+        if fit:
+            self.view.fitmode = True
+        self.view.display(
+            self.composite(1400 if any(s.isSliderDown() for s in self.sliders) else 0),
+            self.layers[0].im.size,
+        )
+
+    def save(self):
+        if not self.layers:
+            return
+        self.host.save_image(self.composite(), self.source)

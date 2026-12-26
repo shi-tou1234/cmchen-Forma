@@ -1,0 +1,22 @@
+Window Forma  ·  文件处理 2.72
+.png jpg 0.61 575
+.png webp 0.52 216
+.png avif 0.54 525
+.png tiff 0.54 1240
+.png ico 0.54 2030
+.png heic 1.46 785
+.heic png 0.69 495
+.psd png 0.85 127
+.dng png 0.62 1964
+.png pdf 0.53 4583
+.pdf pdf 0.45 3802
+.png pdf 0.61 24949
+.pdf txt 0.92 25
+.md docx 0.77 36704
+.docx pdf 7.97 26751
+.pdf docx 0.62 36665
+.xlsx pdf 5.92 20239
+.pptx pdf 6.16 18076
+.xlsx ods 5.05 9200
+.ods xlsx 5.42 5943
+BUNDLE OK

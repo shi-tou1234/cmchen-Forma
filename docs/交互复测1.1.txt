@@ -1,0 +1,13 @@
+...................Consider using the pymupdf_layout package for a greatly improved page layout analysis.
+.OCR: FORMA STUDY 2026
+
+
+中文识别
+........
+============================= slowest 5 durations =============================
+6.02s call     tests/test_ui.py::test_batch
+5.30s call     tests/test_ui.py::test_pdf_scope_undo_preview
+4.92s call     tests/test_ui.py::test_pdf_workspace
+4.46s call     tests/test_engine.py::test_large
+4.36s call     tests/test_engine.py::test_queue
+28 passed, 4 deselected in 49.04s

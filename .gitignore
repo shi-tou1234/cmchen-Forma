@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Virtual environments
+.env/
+.venv/
+.venv*/
+
+# Logs
+*.log
+
+# Local build outputs & engines (see docs/构建.md)
+build/
+dist/
+dist-*/
+LibreOffice/
+
+# WorkBuddy scratch
+.workbuddy/
+
+# Editor / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

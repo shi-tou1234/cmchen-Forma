@@ -1,0 +1,40 @@
+............Consider using the pymupdf_layout package for a greatly improved page layout analysis.
+.OCR: FORMA STUDY 2026
+
+
+中文识别
+...docx pdf 9.44
+header
+Forma 中文
+score
+x + y =3
+
+docx doc 9.14
+docx odt 9.48
+docx rtf 9.66
+docx txt 0.14
+docx md 0.14
+docx html 0.14
+.xlsx pdf 9.55
+Forma
+中文
+123
+246
+
+xlsx xls 9.04
+xlsx ods 8.53
+xlsx csv 7.93
+.pptx pdf 8.22
+Forma 中文
+
+pptx ppt 8.68
+pptx odp 9.12
+pptx png 9.09
+..........
+============================= slowest 5 durations =============================
+74.87s call     tests/test_engine.py::test_office[docx-pdf doc odt rtf txt md html]
+52.92s call     tests/test_engine.py::test_office[xlsx-pdf xls ods csv]
+52.11s call     tests/test_engine.py::test_office[pptx-pdf ppt odp png]
+8.41s call     tests/test_engine.py::test_csv
+4.92s call     tests/test_ui.py::test_batch
+28 passed in 212.67s (0:03:32)

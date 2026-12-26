@@ -1,0 +1,702 @@
+"""Page selections are a list of source/page/rotation triples, never edits to a source."""
+
+from pathlib import Path
+
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtGui import (
+    QColor,
+    QIcon,
+    QKeySequence,
+    QPainter,
+    QPen,
+    QPixmap,
+    QShortcut,
+    QTransform,
+)
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QScrollArea,
+    QWidget,
+)
+
+from .core import PDFOUT, destination
+from .widgets import (
+    Location,
+    box,
+    btn,
+    combo,
+    fold,
+    lbl,
+    panel,
+    probe,
+    row,
+    scroll,
+    spin,
+    warn,
+)
+
+
+class Signature(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.lines = []
+        self.setFixedSize(440, 160)
+        self.setCursor(Qt.CrossCursor)
+
+    def point(self, e):
+        self.lines[-1].append(
+            (
+                0.57 + 0.38 * max(0, min(1, e.position().x() / self.width())),
+                0.78 + 0.14 * max(0, min(1, e.position().y() / self.height())),
+            )
+        )
+        self.update()
+
+    def mousePressEvent(self, e):
+        self.lines.append([])
+        self.point(e)
+
+    def mouseMoveEvent(self, e):
+        if self.lines:
+            self.point(e)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("white"))
+        p.setPen(QPen(QColor("#152847"), 3))
+        for line in self.lines:
+            pts = [
+                (round((x - 0.57) * self.width() / 0.38), round((y - 0.78) * self.height() / 0.14))
+                for x, y in line
+            ]
+            for a, b in zip(pts, pts[1:]):
+                p.drawLine(*a, *b)
+        p.end()
+
+
+class PDFView(QWidget):
+    def __init__(self, host):
+        super().__init__()
+        self.host = host
+        self.paths = []
+        self.items = []
+        self.thumbs = {}
+        self.ink = []
+        self.cached = None
+        self.zoom = 1
+        lay = box(self)
+        self.count = lbl("", "muted")
+        self.clearbtn = btn("换一份", lambda: host.choose("pdf", True))
+        self.addbtn = btn("添加 PDF", lambda: host.choose("pdf"), pic="plus")
+        lay.addWidget(
+            row(
+                lbl("整理 PDF", "title"),
+                None,
+                self.count,
+                self.clearbtn,
+                self.addbtn,
+            )
+        )
+        self.empty = host.drop(
+            "打开一份或多份 PDF", "拖动缩略图排序，选页后可旋转、删除或单独提取。", "pdf"
+        )
+        lay.addWidget(self.empty, 1)
+        self.work = QWidget()
+        body = box(self.work, True)
+        side, left = panel(8)
+        side.setFixedWidth(165)
+        self.pages = QListWidget()
+        self.pages.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.pages.setDragDropMode(QAbstractItemView.InternalMove)
+        self.pages.setDefaultDropAction(Qt.MoveAction)
+        self.pages.setIconSize(QSize(74, 91))
+        self.pages.currentRowChanged.connect(self.selected)
+        self.pages.model().rowsAboutToBeMoved.connect(lambda *args: self.checkpoint())
+        self.pages.model().rowsMoved.connect(lambda *args: QTimer.singleShot(0, self.selected))
+        self.pages.itemSelectionChanged.connect(self.update_count)
+        self.pick = row(btn("全选", self.pages.selectAll, "link"), None, btn("反选", self.invert, "link"))
+        left.addWidget(self.pick)
+        left.addWidget(self.pages, 1)
+        self.removebtn = btn("移除", self.delete)
+        left.addWidget(row(btn("旋转", self.rotate), self.removebtn))
+        self.movebar = row(btn("上移", lambda: self.move(-1)), btn("下移", lambda: self.move(1)))
+        left.addWidget(self.movebar)
+        body.addWidget(side)
+        mid = QWidget()
+        center = box(mid)
+        self.undo_btn = btn("撤销", self.undo, "", "undo")
+        self.redo_btn = btn("重做", self.redo, "", "redo")
+        self.pageinfo = lbl("", "muted")
+        center.addWidget(row(self.undo_btn, self.redo_btn, None, self.pageinfo))
+        self.sheet = QLabel()
+        self.sheet.setAlignment(Qt.AlignCenter)
+        self.sc = QScrollArea()
+        self.sc.setAlignment(Qt.AlignCenter)
+        self.sc.setWidget(self.sheet)
+        center.addWidget(self.sc, 1)
+        self.preview_msg = lbl("", "muted", True)
+        center.addWidget(
+            row(
+                self.preview_msg,
+                None,
+                btn("−", lambda: self.scale(0.8)),
+                btn("适应", lambda: self.scale(0)),
+                btn("＋", lambda: self.scale(1.25)),
+            )
+        )
+        body.addWidget(mid, 1)
+        right, outer = panel(14)
+        right.setFixedWidth(285)
+        settings = QWidget()
+        r = box(settings, g=9)
+        r.addWidget(lbl("保存为", "h2"))
+        self.target = combo([destination(t, ["pdf"]) for t in PDFOUT])
+        self.target.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        r.addWidget(self.target)
+        self.only = QCheckBox("只保存选中的页面")
+        r.addWidget(self.only)
+        self.ocr = combo(["自动识别扫描页中的文字", "只读取能选中的文字", "重新识别每一页"])
+        self.ocr.currentIndexChanged.connect(self.target_changed)
+        r.addWidget(self.ocr)
+        self.compress = QCheckBox("减小 PDF 大小")
+        r.addWidget(self.compress)
+        self.quality = spin(85, 100, " %", 1)
+        self.dpi = spin(144, 600, " dpi", 36)
+        self.res = row("清晰度", self.dpi)
+        self.qual = row("画质", self.quality)
+        r.addWidget(self.res)
+        r.addWidget(self.qual)
+        advanced = QWidget()
+        tools = box(advanced)
+        self.scope = QCheckBox("只修改选中页")
+        self.scope.setChecked(True)
+        tools.addWidget(self.scope)
+        self.margin = spin(0, 2000, " 毫米")
+        tools.addWidget(row("四边各裁掉", self.margin))
+        self.water = QLineEdit()
+        self.water.setPlaceholderText("文字水印 · 页面中间")
+        tools.addWidget(self.water)
+        self.stamp = QLineEdit()
+        self.stamp.setReadOnly(True)
+        self.stamp.setPlaceholderText("图片水印 · 右下角")
+        self.stamp_clear = btn("移除", self.stamp.clear, "link")
+        self.stamp_clear.hide()
+        tools.addWidget(row(self.stamp, btn("选图", self.select_stamp), self.stamp_clear))
+        self.note = QLineEdit()
+        self.note.setPlaceholderText("添加批注 · 左上角")
+        tools.addWidget(self.note)
+        self.highlight = QLineEdit()
+        self.highlight.setPlaceholderText("输入要标黄的文字")
+        tools.addWidget(self.highlight)
+        for field in (self.water, self.note, self.highlight):
+            field.setClearButtonEnabled(True)
+        self.sign = btn("手写签名", self.signature)
+        self.clear_sign = btn("移除", self.remove_signature, "link")
+        self.clear_sign.hide()
+        tools.addWidget(row(self.sign, self.clear_sign))
+        self.advanced = advanced
+        self.toggle = fold(r, "裁剪、水印和签名", advanced)
+        self.protect = combo(["不设密码", "设置打开密码"])
+        self.newpw = QLineEdit()
+        self.newpw.setEchoMode(QLineEdit.Password)
+        self.newpw.setPlaceholderText("请输入新的打开密码")
+        r.addWidget(self.protect)
+        r.addWidget(self.newpw)
+        self.explain = lbl("", "muted", True)
+        r.addWidget(self.explain)
+        r.addWidget(lbl("保存到", "h2"))
+        self.folder = Location(host)
+        r.addWidget(row(self.folder, btn("更改", lambda: host.browse(self.folder), "link")))
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("文件名，可留空")
+        r.addWidget(self.name)
+        r.addStretch()
+        outer.addWidget(scroll(settings), 1)
+        self.impact = lbl("", "alert", True)
+        outer.addWidget(self.impact)
+        self.save_btn = btn("保存副本", self.save, "primary")
+        outer.addWidget(self.save_btn)
+        body.addWidget(right)
+        lay.addWidget(self.work, 1)
+        self.work.hide()
+        self.clearbtn.hide()
+        self.addbtn.hide()
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.full_page)
+        for key, fn in [
+            ("Delete", self.delete),
+            ("Ctrl+R", self.rotate),
+            ("Ctrl+S", self.save),
+            ("Ctrl+Z", self.undo),
+            ("Ctrl+Y", self.redo),
+        ]:
+            shortcut = QShortcut(QKeySequence(key), self.pages if key == "Delete" else self)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(fn)
+        self.history = []
+        self.future = []
+        self.baseline = None
+        self.pw = ""
+        self.target.currentIndexChanged.connect(self.target_changed)
+        self.protect.currentIndexChanged.connect(self.target_changed)
+        self.compress.toggled.connect(self.target_changed)
+        for field in (self.water, self.stamp, self.note, self.highlight, self.newpw):
+            field.textChanged.connect(self.changed)
+        self.margin.valueChanged.connect(self.changed)
+        self.scope.toggled.connect(self.changed)
+        self.only.toggled.connect(self.changed)
+        self.target_changed()
+
+    def target_changed(self, *args):
+        t = PDFOUT[self.target.currentIndex()]
+        editing = t in ("pdf", "split")
+        text = t in ("docx", "md", "txt")
+        self.ocr.setVisible(text)
+        self.compress.setVisible(editing)
+        self.res.setVisible(t in ("png", "jpg", "webp") or (editing and self.compress.isChecked()))
+        self.qual.setVisible(t in ("jpg", "webp") or (editing and self.compress.isChecked()))
+        self.toggle.setVisible(editing)
+        self.advanced.setVisible(editing and self.toggle.isChecked())
+        self.protect.setVisible(editing)
+        self.newpw.setVisible(editing and self.protect.currentIndex() == 1)
+        msg = (
+            "扫描件会自动识别，复杂排版可能变化。"
+            if text and self.ocr.currentIndex() == 0
+            else "适合有边框的表格，暂不支持扫描件。"
+            if t == "csv"
+            else "每页单独保存，文件名自动编号。"
+            if t in ("png", "webp", "jpg", "split")
+            else ""
+        )
+        self.explain.setText(msg)
+        self.explain.setVisible(bool(msg))
+        self.changed()
+
+    def remove_signature(self):
+        self.ink = []
+        self.sign.setText("手写签名")
+        self.changed()
+
+    def modifications(self):
+        return dict(
+            margin=round(self.margin.value() * 72 / 25.4),
+            water=self.water.text(),
+            stamp=self.stamp.text(),
+            note=self.note.text(),
+            highlight=self.highlight.text(),
+            ink=self.ink,
+        )
+
+    def changed(self, *_):
+        self.clear_sign.setVisible(bool(self.ink))
+        self.stamp_clear.setVisible(bool(self.stamp.text()))
+        if not self.pages.count():
+            return
+        self.update_count()
+        self.selected()
+
+    def plan(self):
+        return [self.pages.item(i).data(Qt.UserRole) for i in range(self.pages.count())]
+
+    def state(self):
+        shared = self.scope.isChecked() and any(self.modifications().values())
+        ids = [i.row() for i in self.pages.selectedIndexes()] if shared else []
+        return (
+            tuple(self.paths[x[0]] for x in self.plan()),
+            self.plan(),
+            self.modifications(),
+            self.protect.currentIndex(),
+            self.newpw.text() if self.protect.currentIndex() == 1 else "",
+            shared,
+            sorted(ids),
+        )
+
+    def dirty(self):
+        return self.baseline is not None and self.baseline != self.state()
+
+    def snapshot(self):
+        return self.plan(), self.pages.currentRow(), [idx.row() for idx in self.pages.selectedIndexes()]
+
+    def checkpoint(self):
+        if not self.pages.count():
+            return
+        self.history.append(self.snapshot())
+        self.history = self.history[-50:]
+        self.future.clear()
+        self.buttons()
+
+    def buttons(self):
+        self.undo_btn.setEnabled(bool(self.history))
+        self.redo_btn.setEnabled(bool(self.future))
+
+    def entry(self, i, j, r):
+        pm = self.thumbs[i, j].transformed(QTransform().rotate(r))
+        entry = QListWidgetItem(QIcon(pm), f"第 {j + 1} 页")
+        entry.setToolTip(f"{Path(self.paths[i]).name} · 第 {j + 1} 页")
+        entry.setData(Qt.UserRole, [i, j, r])
+        return entry
+
+    def restore(self, source, dest):
+        if not source:
+            return
+        dest.append(self.snapshot())
+        plan, current, selected = source.pop()
+        self.pages.blockSignals(True)
+        self.pages.clear()
+        for ref in plan:
+            self.pages.addItem(self.entry(*ref))
+        self.pages.setCurrentRow(current)
+        self.pages.clearSelection()
+        for i in selected:
+            self.pages.item(i).setSelected(True)
+        self.pages.blockSignals(False)
+        self.buttons()
+        self.selected()
+
+    def undo(self):
+        self.restore(self.history, self.future)
+
+    def redo(self):
+        self.restore(self.future, self.history)
+
+    def select_stamp(self):
+        p = QFileDialog.getOpenFileName(self, "图片水印")[0]
+        if p:
+            self.stamp.setText(p)
+
+    def signature(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("手写签名")
+        layout = box(dialog, m=15)
+        layout.addWidget(lbl("在下方书写，导出在页面右下角。留空确认可移除签名。"))
+        canvas = Signature()
+        layout.addWidget(canvas)
+
+        def reset():
+            canvas.lines = []
+            canvas.update()
+
+        layout.addWidget(
+            row(btn("重写", reset), None, btn("取消", dialog.reject), btn("确认", dialog.accept, "primary"))
+        )
+        if dialog.exec():
+            self.ink = [line for line in canvas.lines if len(line) > 1]
+            self.sign.setText("重新签名" if self.ink else "手写签名")
+            self.changed()
+
+    def open(self, paths, replace=False, pw="", data=None):
+        if (
+            replace
+            and self.dirty()
+            and not self.host.confirm("这份 PDF 有未保存的更改，放弃后打开新文件吗？")
+        ):
+            return
+        if self.paths and not replace:
+            pw = self.pw
+        if data is None:
+            data = probe(self, paths, "pdf", pw=pw)
+        if not data:
+            return
+        if not replace and self.paths and self.pw and data["pw"] != self.pw:
+            return warn(self, "合并的文件使用不同密码，请分别另存后再合并。")
+        fresh = replace or not self.paths
+        if (0 if fresh else self.pages.count()) + sum(row["count"] for row in data["items"]) > 500:
+            return warn(self, "一次最多整理 500 页，请分批打开。")
+        self.pages.blockSignals(True)
+        if fresh:
+            self.pages.clear()
+            self.paths = []
+            self.items = []
+            self.history = []
+            self.future = []
+            self.thumbs = {}
+            self.cached = None
+            self.baseline = None
+            self.name.setText(Path(paths[0]).stem + "-整理")
+            self.folder.setText(self.host.default())
+            for field in (self.water, self.stamp, self.note, self.highlight, self.newpw):
+                field.clear()
+            self.remove_signature()
+            self.margin.setValue(0)
+            self.only.setChecked(False)
+            self.scope.setChecked(True)
+            self.target.setCurrentIndex(0)
+            self.ocr.setCurrentIndex(0)
+            self.compress.setChecked(False)
+            self.toggle.setChecked(False)
+            self.dpi.setValue(144)
+            self.quality.setValue(85)
+            self.zoom = 1
+        else:
+            self.checkpoint()
+        self.pw = data["pw"]
+        offset = len(self.paths)
+        self.paths += list(paths)
+        self.items += data["items"]
+        self.protect.blockSignals(True)
+        if fresh or (self.pw and self.protect.count() == 2):
+            self.protect.clear()
+            self.protect.addItems(
+                ["保留原密码", "更换打开密码", "移除密码"] if self.pw else ["不设密码", "设置打开密码"]
+            )
+        self.protect.blockSignals(False)
+        for i, item in enumerate(data["items"]):
+            for j in range(item["count"]):
+                pm = QPixmap()
+                pm.loadFromData(data["previews"][f"{i}-{j}"])
+                self.thumbs[offset + i, j] = pm
+                self.pages.addItem(self.entry(offset + i, j, 0))
+        self.work.show()
+        self.empty.hide()
+        self.clearbtn.show()
+        self.addbtn.show()
+        if fresh:
+            self.pages.setCurrentRow(0)
+        self.pages.blockSignals(False)
+        self.buttons()
+        self.target_changed()
+        if fresh:
+            self.baseline = self.state()
+
+    def invert(self):
+        for i in range(self.pages.count()):
+            item = self.pages.item(i)
+            item.setSelected(not item.isSelected())
+
+    def move(self, d):
+        i = self.pages.currentRow()
+        if i >= 0 and 0 <= i + d < self.pages.count():
+            self.checkpoint()
+            item = self.pages.takeItem(i)
+            self.pages.insertItem(i + d, item)
+            self.pages.setCurrentRow(i + d)
+
+    def delete(self):
+        selected = self.pages.selectedItems()
+        if not selected:
+            return
+        if len(selected) >= self.pages.count():
+            return warn(self, "至少保留一页。需要重新开始时，请点「换一份」。")
+        self.checkpoint()
+        for item in selected:
+            self.pages.takeItem(self.pages.row(item))
+        self.pages.setCurrentRow(max(0, self.pages.currentRow()))
+        self.selected()
+
+    def rotate(self):
+        if not self.pages.selectedItems():
+            return
+        self.checkpoint()
+        for item in self.pages.selectedItems():
+            i, j, r = item.data(Qt.UserRole)
+            r = (r + 90) % 360
+            item.setData(Qt.UserRole, [i, j, r])
+            item.setIcon(QIcon(self.thumbs[i, j].transformed(QTransform().rotate(r))))
+        self.selected()
+
+    def update_count(self):
+        total = self.pages.count()
+        if not total:
+            return
+        n = len(self.pages.selectedItems())
+        for i in range(total):
+            item = self.pages.item(i)
+            title = f"第 {i + 1} 页"
+            if item.text() != title:
+                item.setText(title)
+        self.count.setText(f"共 {total} 页" + (f"  ·  已选 {n} 页" if total > 1 else ""))
+        self.pick.setVisible(total > 1)
+        self.movebar.setVisible(total > 1 and n == 1)
+        self.removebtn.setVisible(n > 0 and n < total)
+        self.only.setVisible(total > 1)
+        self.scope.setVisible(total > 1 and not self.only.isChecked())
+        t = PDFOUT[self.target.currentIndex()]
+        editing = t in ("pdf", "split")
+        only = total > 1 and self.only.isChecked()
+        self.save_btn.setText(
+            f"保存选中的 {n} 页" if only else f"保存全部 {total} 页" if total > 1 else "保存副本"
+        )
+        self.save_btn.setEnabled(not only or bool(n))
+        warnings = []
+        if self.pw and (not editing or self.protect.currentIndex() == 2):
+            warnings.append("保存后无需密码即可打开。")
+        if any(self.modifications().values()):
+            if editing:
+                warnings.append(
+                    f"只修改选中的 {n} 页。"
+                    if self.scope.isChecked() and total > 1 and not only
+                    else "修改会应用到所有保存的页面。"
+                )
+                if self.margin.value():
+                    warnings.append("裁剪只会隐藏页边内容。")
+            else:
+                warnings.append("此格式不会保留新增标注和裁剪。")
+        self.impact.setText(" ".join(warnings))
+        self.impact.setVisible(bool(warnings))
+        if self.pages.currentItem() and self.cached and self.cached[0] != self.config():
+            self.draw_page()
+        self.timer.start(250)
+
+    def config(self):
+        entry = self.pages.currentItem()
+        if not entry:
+            return None
+        i, j, r = entry.data(Qt.UserRole)
+        edit = PDFOUT[self.target.currentIndex()] in ("pdf", "split")
+        options = (
+            self.modifications()
+            if edit and (not self.scope.isChecked() or entry.isSelected() or self.pages.count() == 1)
+            else {}
+        )
+        return (i, j, r, options)
+
+    def selected(self, *args):
+        self.update_count()
+        if not self.pages.currentItem():
+            return
+        i, j, r = self.pages.currentItem().data(Qt.UserRole)
+        self.pageinfo.setText(f"第 {self.pages.currentRow() + 1} 页")
+        self.pageinfo.setToolTip(f"{Path(self.paths[i]).name} · 原第 {j + 1} 页")
+        self.draw_page()
+        self.timer.start(240)
+
+    def full_page(self):
+        key = self.config()
+        if not key or not self.isVisible():
+            return
+        if self.cached and self.cached[0] == key:
+            self.draw_page()
+            return
+        if getattr(self, "loading", None):
+            self.timer.start(120)
+            return
+        from .widgets import Worker
+
+        i, j, r, opts = key
+        task = Worker(
+            dict(
+                paths=[str(self.paths[i])],
+                target="probe",
+                options=dict(view="page", page=j, pw=self.pw, rotation=r, changes=opts),
+            ),
+            60,
+        )
+        self.loading = task
+        generation = self.thumbs
+        self.preview_msg.setText("正在更新预览…")
+
+        def done():
+            self.loading = None
+            if generation is not self.thumbs or self.config() != key:
+                return
+            if task.result:
+                pm = QPixmap()
+                pm.loadFromData(task.result["previews"]["image"])
+                self.cached = (key, pm)
+                self.draw_page()
+            else:
+                self.preview_msg.setText(task.error[:48] or "预览未完成")
+
+        task.finished.connect(done)
+        task.start()
+
+    def draw_page(self):
+        key = self.config()
+        if not key:
+            return
+        i, j, r, _ = key
+        if self.cached and self.cached[0] == key:
+            pm = self.cached[1]
+            self.preview_msg.setText("当前页预览")
+        else:
+            pm = self.thumbs[i, j].transformed(QTransform().rotate(r))
+            self.preview_msg.setText("正在更新预览…")
+        pm = pm.scaled(
+            max(10, int((self.sc.width() - 18) * self.zoom)),
+            max(10, int((self.sc.height() - 18) * self.zoom)),
+            Qt.KeepAspectRatio,
+            Qt.SmoothTransformation,
+        )
+        self.sheet.setPixmap(pm)
+        self.sheet.resize(pm.size())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "pages"):
+            QTimer.singleShot(0, self.draw_page)
+
+    def scale(self, f):
+        self.zoom = max(0.4, min(3, self.zoom * f)) if f else 1
+        self.draw_page()
+
+    def save(self):
+        if not self.paths:
+            return
+        pages = []
+        scope = []
+        for i in range(self.pages.count()):
+            entry = self.pages.item(i)
+            if self.pages.count() > 1 and self.only.isChecked() and not entry.isSelected():
+                continue
+            if entry.isSelected():
+                scope.append(len(pages))
+            pages.append(entry.data(Qt.UserRole))
+        if not pages:
+            return warn(self, "请先选中要导出的页面")
+        t = PDFOUT[self.target.currentIndex()]
+        opts = dict(
+            pages=pages,
+            pw=self.pw,
+            dpi=self.dpi.value(),
+            quality=self.quality.value(),
+            ocr=[1, 0, 2][self.ocr.currentIndex()],
+        )
+        if t in ("pdf", "split"):
+            if (
+                self.scope.isChecked()
+                and not scope
+                and self.pages.count() > 1
+                and any(self.modifications().values())
+            ):
+                return warn(self, "请选中需要修改的页面。")
+            if self.protect.currentIndex() == 1 and not self.newpw.text():
+                self.newpw.setFocus()
+                self.newpw.setPlaceholderText("请先输入新的打开密码")
+                return
+            if self.protect.currentIndex() == 2 and not self.host.confirm(
+                "新文件将不再需要密码，确定移除保护吗？"
+            ):
+                return
+            opts.update(
+                **self.modifications(),
+                newpw=[self.pw, self.newpw.text(), ""][self.protect.currentIndex()],
+                scope=scope if self.scope.isChecked() and self.pages.count() > 1 else None,
+                compress=self.compress.isChecked(),
+            )
+        state = self.state()
+
+        def mark_saved():
+            if t == "pdf" and len(pages) == len(state[1]) and self.state() == state:
+                self.baseline = state
+
+        self.host.enqueue(
+            [
+                self.host.job(
+                    self.items,
+                    t,
+                    opts,
+                    self.name.text() or Path(self.paths[0]).stem + "-整理",
+                    self.folder.text(),
+                )
+            ],
+            saved=mark_saved,
+        )
