@@ -402,6 +402,8 @@ class Convert(QWidget):
         self.sample_btn.setCheckable(True)
         self.sample_btn.toggled.connect(self.update_sample)
         self.sample_btn.hide()
+        self.sample_routes = {}
+        self.active_sample = None
         self.removebtn = btn("移出列表", self.remove, "quiet")
         left.addWidget(row(self.inspectbtn, self.sample_btn, None, self.removebtn))
         self.hint = lbl("", "alert", True)
@@ -430,10 +432,18 @@ class Convert(QWidget):
         self.sheets = SheetOptions()
         self.sheets.changed.connect(self.review_options)
         self.sheets.changed.connect(self.update_sample)
+        self.bind_sample(
+            "xlsx", ("csv",), "数据", self.sample,
+            lambda item: self.sample.select(item, self.sheets.picker.currentData() or 1),
+        )
         props.addWidget(self.sheets)
         self.csv_input = CSVOptions()
         self.csv_input.changed.connect(self.review_options)
         self.csv_input.changed.connect(self.update_sample)
+        self.bind_sample(
+            "csv", ("xlsx", "xls", "ods", "pdf"), "分列", self.sample,
+            lambda item: self.sample.select(item, self.csv_input.separator.currentData()),
+        )
         props.addWidget(self.csv_input)
         self.direction = combo(["上下拼接", "左右拼接"])
         props.addWidget(self.direction)
@@ -785,6 +795,7 @@ class Convert(QWidget):
             self.whole_target = t
         kinds = {i["kind"] for i in active}
         imgs = kinds <= set(IMAGE)
+        self.csv_input.set_scope(active, t)
         pdf = kinds == {"pdf"}
         group = t in ("merge", "join", "animate")
         pdfout = kinds <= PDF_INPUTS and t in PDF_EXPORTS
@@ -810,12 +821,11 @@ class Convert(QWidget):
         self.split.setVisible(t == "split")
         self.ocr.setVisible(pdf and t in ("txt", "md", "docx"))
         sheet_data = t == "csv" and kinds == {"xlsx"}
-        self.csv_input.set_scope(active, t)
-        self.sample_btn.setVisible(total == 1 and (sheet_data or bool(self.csv_input.scope)))
+        self.sample_btn.setVisible(self.sample_route() is not None)
         if self.sample_btn.isHidden():
             self.sample_btn.setChecked(False)
         self.sheets.set_items(active if sheet_data else [])
-        if not self.sample_btn.isHidden() and not self.sample_btn.isChecked():
+        if not self.sample_btn.isHidden():
             self.update_sample()
         self.frame.setVisible(t == "animate")
         self.direction.setVisible(t == "join")
@@ -982,19 +992,27 @@ class Convert(QWidget):
             table.blockSignals(False)
             table.scrollToItem(table.item(dest, 0))
 
+    def bind_sample(self, kind, formats, name, widget, select):
+        for target in formats:
+            self.sample_routes[kind, target] = (name, widget, select)
+
+    def sample_route(self):
+        if len(self.items) == 1:
+            return self.sample_routes.get((self.items[0]["kind"], self.target.currentData()))
+
     def update_sample(self, *_):
-        show = self.sample_btn.isChecked() and len(self.items) == 1
-        csv = bool(self.csv_input.scope)
-        self.sample_btn.setText(("收起" if show else "查看") + ("分列" if csv else "数据"))
+        name, widget, select = self.sample_route() or ("数据", None, None)
+        show = self.sample_btn.isChecked() and widget is not None
+        self.sample_btn.setText(("收起" if show else "查看") + name)
         self.cover.setVisible(not show)
         self.file_desc.setVisible(not show)
         margin = 12 if show else 19
         self.card.layout().setContentsMargins(margin, margin, margin, margin)
+        if self.active_sample and (not show or self.active_sample is not widget):
+            self.active_sample.reset()
+        self.active_sample = widget if show else None
         if show:
-            choice = self.csv_input.separator.currentData() if csv else self.sheets.picker.currentData() or 1
-            self.sample.select(self.items[0], choice)
-        elif self.sample.source:
-            self.sample.reset()
+            select(self.items[0])
 
     def inspect(self, index=None):
         active = [self.items[index]] if index is not None else self.current_items()
@@ -1058,10 +1076,10 @@ class Convert(QWidget):
             if not name:
                 name = Path(group[0]["path"]).stem + ("-合成" if len(group) > 1 else "")
             params = opts.copy()
-            if group[0]["kind"] == "csv":
-                params.update(self.csv_input.options())
             if group[0]["kind"] in COM_APPS["ms"] and t in ("pdf", "png", "jpg"):
                 params["engine"] = self.host.engine
+            if group[0]["kind"] == "csv":
+                params.update(self.csv_input.options())
             if not any(x.get("locked") for x in group):
                 params["pw"] = ""
             if t in PDF_EXPORTS and params["pw"]:
