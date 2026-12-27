@@ -343,6 +343,8 @@ def convert(paths, kinds, target, o, out, progress):
             if status:
                 counts[status] += 1
             progress(5 + (75 if searchable or target in ("pdf", "merge") else 24) * (n + 1) // len(pages))
+        if target in ("txt", "md", "docx"):
+            return text_export(doc, target, o, out, progress)
         bookmarks = Bookmarks(inputs) if pdf_output and o.get("bookmarks") else None
         if target in ("pdf", "merge"):
             progress(85)
@@ -350,14 +352,9 @@ def convert(paths, kinds, target, o, out, progress):
                 bookmarks.apply(doc, pages)
             write(doc, out("pdf"), o)
             note = "已另存加密副本" if o.get("newpw") else "已另存未加密副本"
-            if bookmarks:
-                note += " · " + bookmarks.summary()
             if "gif" in kinds:
                 note += " · GIF 取首帧"
-            return with_ocr_summary(note, counts)
-        if target in ("txt", "md", "docx"):
-            return text_export(doc, target, o, out, progress)
-        if target == "split":
+        elif target == "split":
             start_pct = 80 if searchable else 30
             for i, (start, stop) in enumerate(groups, 1):
                 with fitz.open() as part:
@@ -367,6 +364,7 @@ def convert(paths, kinds, target, o, out, progress):
                     write(part, out("pdf", f"-{i:04}"), o)
                 progress(start_pct + (95 - start_pct) * i // len(groups))
             note = f"已拆分为 {len(groups)} 份 PDF"
+        if pdf_output:
             if bookmarks:
                 note += " · " + bookmarks.summary()
             return with_ocr_summary(note, counts)

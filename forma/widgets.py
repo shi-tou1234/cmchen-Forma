@@ -173,6 +173,8 @@ QScrollBar::handle:vertical {{background:{"#4a5e60" if dark else "#c9d6d1"};min-
 QScrollBar::handle:vertical:hover {{background:{sub};}}
 QTableWidget::item:hover,QListWidget::item:hover {{background:{hover};}}
 QTableWidget::item:selected,QListWidget::item:selected {{background:{soft};color:{accent};}}
+QTableWidget#sheetSample::item {{padding:4px 6px;border:none;}}
+QTableWidget#sheetSample::item:focus {{border:2px solid {accent};padding:2px 4px;}}
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {{height:0;}}
 QProgressBar {{border:0;background:{hover};border-radius:4px;text-align:center;}}
 QProgressBar::chunk {{background:{accent};border-radius:4px;}}
@@ -186,6 +188,8 @@ QTableWidget {{font-size:13px;}}
 QHeaderView::section {{font-size:13px;font-weight:500;color:{sub};border:none;background:{"#263237" if dark else "#edf2f5"};border-bottom:1px solid {line};padding:11px 8px;}}
 QHeaderView::section:first {{border-top-left-radius:8px;}}
 QHeaderView::section:last {{border-top-right-radius:8px;}}
+QTableWidget#sheetSample QHeaderView::section {{padding:5px 6px;border-radius:0;}}
+QTableWidget#sheetSample QTableCornerButton::section {{background:{"#263237" if dark else "#edf2f5"};border:none;}}
 QComboBox QAbstractItemView {{padding:4px;background:{paper};}}
 QComboBox {{padding:7px 23px 7px 10px;}}
 QCheckBox {{spacing:7px;min-height:24px;}}

@@ -7,6 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QColor, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QComboBox,
     QLineEdit,
     QPlainTextEdit,
@@ -53,13 +54,12 @@ class PDFPreview(ResultPreview):
         self.bookmark_label.setBuddy(self.bookmarks)
         self.bookmark_bar = row(self.bookmark_label, self.bookmarks)
         self.bookmark_bar.layout().setStretch(1, 1)
-        layout.addWidget(self.bookmark_bar)
         self.set_bookmarks([])
         QShortcut(QKeySequence("Ctrl+B"), self.bookmarks, activated=self.bookmarks.setFocus)
         self.query = QLineEdit()
         self.query.setMaxLength(160)
         self.query.setClearButtonEnabled(True)
-        self.query.setPlaceholderText("查找 PDF 中的文字  ·  Ctrl + F")
+        self.query.setPlaceholderText("查找文字  ·  Ctrl + F")
         self.query.setAccessibleName("查找 PDF 中的文字")
         self.query.textChanged.connect(self.edit_query)
         self.query.returnPressed.connect(self.find)
@@ -69,7 +69,10 @@ class PDFPreview(ResultPreview):
         self.text_btn.setCheckable(True)
         self.text_btn.setToolTip("对照本页画面核对文字，可选中复制。识别结果可能有误。")
         self.search_bar = row(self.query, self.find_btn, self.text_btn)
-        layout.addWidget(self.search_bar)
+        self.tools = box()
+        self.tools.addWidget(self.bookmark_bar, 2)
+        self.tools.addWidget(self.search_bar, 3)
+        layout.addLayout(self.tools)
         self.page = spin(1, 1, "", 1)
         self.page.setAccessibleName("预览页码")
         self.page.setToolTip("Ctrl + G 输入页码，按回车跳转")
@@ -133,7 +136,9 @@ class PDFPreview(ResultPreview):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        direction = Qt.Vertical if self.width() < 660 else Qt.Horizontal
+        compact = self.width() < 660
+        self.tools.setDirection(QBoxLayout.TopToBottom if compact else QBoxLayout.LeftToRight)
+        direction = Qt.Vertical if compact else Qt.Horizontal
         if self.splitter.orientation() != direction:
             self.splitter.setOrientation(direction)
             self.splitter.setSizes([600, 340])
@@ -192,7 +197,7 @@ class PDFPreview(ResultPreview):
                 indent = "　" * min(level - 1, 6)
                 self.bookmarks.addItem(f"{indent}{title}  ·  第 {page} 页", page)
             count = f"前 {len(entries)} 条" if truncated else f"共 {len(entries)} 条"
-            self.bookmarks.setPlaceholderText(f"按书签跳转  ·  {count}  ·  Ctrl + B")
+            self.bookmarks.setPlaceholderText(f"{count}  ·  Ctrl + B")
             self.bookmark_label.setText(f"书签 · {count}" if truncated else "书签")
             self.bookmarks.setToolTip("")
             self.bookmarks.setVisible(bool(entries))
@@ -365,7 +370,7 @@ class PDFPreview(ResultPreview):
         self.show_image(result)
         self.display_text(info)
         self.navigation()
-        text = f"第 {self.page.value()} 页  ·  Page Up / Page Down 翻页"
+        text = "PgUp / PgDn 翻页"
         if self.term and self.matches:
             text = f"匹配 {len(self.matches)} 页"
             if info.get("truncated"):

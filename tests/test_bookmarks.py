@@ -289,6 +289,8 @@ def test_result_bookmarks_follow_search_jumps_and_clear_between_parts(win, app, 
         picker = dialog.bookmarks
         assert picker.count() == 2 and "封面" in picker.currentText()
         assert picker.accessibleName() and dialog.width() <= 360
+        query = dialog.query
+        assert dialog.bookmark_bar.geometry().bottom() < query.mapTo(dialog, query.rect().topLeft()).y()
         QTest.keyClick(dialog, Qt.Key_B, Qt.ControlModifier)
         assert picker.hasFocus()
         QTest.keyClick(picker, Qt.Key_Down)
@@ -307,6 +309,9 @@ def test_result_bookmarks_follow_search_jumps_and_clear_between_parts(win, app, 
         wait_for(app, dialog.sheet.isVisible)
         assert picker.count() == 1 and "末页" in picker.currentText()
         assert dialog.page.maximum() == 1 and picker.currentData() == 1
+        dialog.resize(860, 640)
+        app.processEvents()
+        assert dialog.bookmark_bar.geometry().right() < query.mapTo(dialog, query.rect().topLeft()).x()
         dialog.reject()
         assert picker.count() == 0
 

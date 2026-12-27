@@ -1,6 +1,7 @@
 """Windows smoke test of the actual portable EXE. Invoke from repo root."""
 
 import argparse
+import csv
 import subprocess
 import sys
 import tempfile
@@ -95,6 +96,36 @@ def check_tiff(root):
     print("Group 4 TIFF thumbnails, PNG pages and PDF OK", flush=True)
 
 
+def check_sheets(root):
+    source = root / "年度登记.xlsx"
+    book = Workbook()
+    book.active.append(["不要导出"])
+    book.active.sheet_state = "veryHidden"
+    for month in range(1, 13):
+        sheet = book.create_sheet(f"{month} 月")
+        for row in range(120):
+            sheet.append([f"{month:02}{row:03}", "复核,记录\n下一行", -row, "=2+2"])
+    book.active = 3
+    book.save(source)
+    original = source.read_bytes()
+    job = dict(paths=[source], name="登记", folder=str(root))
+    info = run(dict(job, target="probe"))["items"][0]
+    assert info["worksheets"] == [f"{i} 月" for i in range(1, 13)] and info["hidden_sheets"] == 1
+    preview = run(dict(job, target="probe", options=dict(view="sheet", sheet=12)))["items"][0]["sample"]
+    assert preview["more_rows"] and len(preview["rows"]) == 100
+    assert preview["rows"][99] == ["12099", "复核,记录\n下一行", "-99", ""]
+    (first,) = run(dict(job, target="csv"))["paths"]
+    outputs = run(dict(job, target="csv", options=dict(csv_sheets="all")))["paths"]
+    assert len(outputs) == 12 and Path(first).read_bytes() == Path(outputs[0]).read_bytes()
+    for month, path in enumerate(outputs, 1):
+        assert Path(path).name == f"登记-{month:04}.csv"
+        with Path(path).open(encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.reader(stream))
+        assert rows == [[f"{month:02}{row:03}", "复核,记录\n下一行", str(-row), ""] for row in range(120)]
+    assert source.read_bytes() == original
+    print("XLSX sample and 12 visible CSVs OK", flush=True)
+
+
 def check(exe, root):
     def convert(p, t, **opts):
         start = time.monotonic()
@@ -111,6 +142,7 @@ def check(exe, root):
         with Image.open(convert(src, t)) as im:
             im.load()
     check_tiff(root)
+    check_sheets(root)
     if (exe.parent / "HEIF/HEIF.exe").exists():
         heic = convert(src, "heic")
         assert Image.open(heic).size == (256, 180)

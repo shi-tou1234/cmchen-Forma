@@ -8,7 +8,7 @@ import shutil
 import subprocess
 from contextlib import suppress
 
-from . import pdf
+from . import pdf, sheets
 from .core import COM_APPS, ENGINES, SLIDE, WORD, office, read_text, renderer, require
 
 PROFILE = """<?xml version="1.0" encoding="UTF-8"?>
@@ -138,44 +138,6 @@ def render_pdf(src, work, engine):
     if provider == "lo":
         return run_lo(src, "pdf", work)
     return desktop_pdf(src, kind, provider, work / "render.pdf")
-
-
-def sheet_data(src, kind, out):
-    import openpyxl
-
-    if kind == "csv":
-        from openpyxl.cell import WriteOnlyCell
-
-        book = openpyxl.Workbook(write_only=True)
-        sheet = book.create_sheet()
-        with src.open(encoding="utf-8", newline="") as stream:
-            for i, values in enumerate(csv.reader(stream)):
-                require(i < 1048576 and len(values) <= 16384, "数据超过 Excel 行列上限")
-                row = []
-                for value in values:
-                    require(len(value) <= 32767, "单元格超过 Excel 文字上限")
-                    cell = WriteOnlyCell(sheet, value=value)
-                    cell.data_type = "s"
-                    row.append(cell)
-                sheet.append(row)
-        book.save(out("xlsx"))
-        return "已按文本导入，保留前导零"
-    book = openpyxl.load_workbook(src, read_only=True, data_only=True, keep_links=False)
-    try:
-        sheet = book.worksheets[0]
-        require((sheet.max_row or 0) * (sheet.max_column or 0) <= 5_000_000, "表格范围过大")
-        with out("csv").open("w", encoding="utf-8-sig", newline="") as stream:
-            writer = csv.writer(stream)
-            for values in sheet.values:
-                writer.writerow(
-                    [
-                        "'" + v if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@")) else v
-                        for v in values
-                    ]
-                )
-    finally:
-        book.close()
-    return "仅首张工作表，公式取缓存值，未缓存的结果为空"
 
 
 def clean_markup(p, k):
@@ -326,8 +288,11 @@ def convert(p, k, target, o, out, progress, work):
             d = Document(src if k == "docx" else run_lo(src, "docx", work))
         out(target).write_text(from_word(d, target), encoding="utf-8")
         return "正文和表格重排，不含嵌图、公式、页眉页脚"
-    if (k, target) in (("csv", "xlsx"), ("xlsx", "csv")) and not office():
-        return sheet_data(src, k, out)
+    if k == "csv" and target == "xlsx" and not office():
+        return sheets.import_csv(src, out)
+    if k == "xlsx" and target == "csv":
+        if "csv_sheets" in o or not office() or not sheets.visible_first(sheets.worksheet_info(src)):
+            return sheets.export_csv(src, o.get("csv_sheets", 1), out, progress)
     if k == "pptx" and target == "txt":
         from pptx import Presentation
 

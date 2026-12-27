@@ -848,7 +848,7 @@ class PDFView(QWidget):
         if editing and self.searchable.isChecked():
             warnings.append("识别中英文，跳过已有文字的页。")
         if not self.bookmarks.isHidden() and self.bookmarks.isChecked():
-            warnings.append("只保留指向本份页面的书签。")
+            warnings.append("仅保留本份书签。")
         if changes:
             if editing:
                 if not pinned:
