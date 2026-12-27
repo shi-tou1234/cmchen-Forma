@@ -127,8 +127,19 @@ def check_sheets(root):
     assert item["sample"]["rows"] == preview["rows"] and item["sample"]["more_rows"]
     assert item["delimiter"] == "," and not item["more_text"] and not saved["previews"]
     assert item["text"] == Path(outputs[-1]).read_bytes().decode("utf-8-sig")
+    first_csv = Path(outputs[0])
+    original_csv = first_csv.read_bytes()
+    imported = run(dict(job, paths=[first_csv], name="重读", target="xlsx"))
+    book = load_workbook(imported["paths"][0], read_only=True)
+    try:
+        assert list(book.active.values) == [
+            (f"01{row:03}", "复核,记录\n下一行", str(-row), None) for row in range(120)
+        ]
+    finally:
+        book.close()
+    assert first_csv.read_bytes() == original_csv
     assert source.read_bytes() == original
-    print("XLSX sample, 12 visible CSVs and saved CSV grid + raw text OK", flush=True)
+    print("XLSX sample, 12 visible CSVs, grid + raw text and CSV reimport OK", flush=True)
 
 
 def check(exe, root):
