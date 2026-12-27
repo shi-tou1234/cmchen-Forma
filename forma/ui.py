@@ -67,7 +67,7 @@ from .errors import OUTPUT_FOLDER, FormaError, error_text
 from .slideoptions import SlideOptions
 from .slidepreview import SlidePreview
 from .motion import TAP, TRAVEL, Check, Counter, Indicator, Progress, Tween, color, transition
-from .notice import NoticeDetails
+from .notice import NoticeDetails, report_import
 from .pdfoptions import SplitOptions, bookmark_option, searchable_option
 from .pdfview import PDFView
 from .sheetoptions import SheetOptions
@@ -624,9 +624,7 @@ class Convert(QWidget):
             else:
                 valid.append(item)
         if not valid:
-            if errors:
-                self.host.message(errors[0], details="\n".join(errors))
-            return
+            return report_import(self, errors)
         kinds = [it["kind"] for it in valid]
         if self.docs and any(k in IMAGE for k in kinds):
 
@@ -650,12 +648,8 @@ class Convert(QWidget):
                 (duplicates if key in known else unique).append(it)
                 known.add(key)
             valid = unique
-            if duplicates:
-                def include():
-                    self.loaded({"items": duplicates}, allow_duplicates=True)
-                self.host.message(f"已跳过 {len(duplicates)} 个重复文件", "仍然添加", include)
-                if not valid:
-                    return
+            if not valid:
+                return report_import(self, errors, duplicates)
             kinds = [it["kind"] for it in valid]
         selected = self.indices() if self.items else []
         if not self.items:
@@ -677,8 +671,7 @@ class Convert(QWidget):
             self.host.message("压缩图片需要选择图片。已列出这些文件可用的格式。")
         elif action and action != "compress" and action not in self.outputs and not self.awaiting_merge:
             self.host.message("这些文件无法直接完成此操作，已列出可以保存的格式。")
-        if errors:
-            self.host.message(f"{len(errors)} 个文件未能打开", details="\n".join(errors))
+        report_import(self, errors, duplicates)
 
     def refresh(self, selected=()):
         n = len(self.items)
@@ -1534,6 +1527,9 @@ class Window(QMainWindow):
         self.notice_owner = None
         notice.addWidget(self.notice_label, 1)
         notice.addWidget(self.notice_action)
+        self.notice_extra = btn("", self.perform_notice, "link")
+        self.notice_extra.hide()
+        notice.addWidget(self.notice_extra)
         self.notice_close = btn("关闭", self.close_notice, "quiet")
         notice.addWidget(self.notice_close)
         self.dismiss = QTimer(self)
@@ -1886,10 +1882,14 @@ class Window(QMainWindow):
 
     def message(self, text, action="", fn=None, timeout=6500, details="", *, owner=None):
         self.notice_details.reset(details)
+        transition(self.bar, -4)
+        self.notice_extra.setText(action if details else "")
+        self.notice_extra.setToolTip("")
+        self.notice_extra.setAccessibleDescription("")
+        self.notice_extra.setVisible(bool(details and action and fn))
+        self.notice_icon.setVisible(self.notice_extra.isHidden())
         if details:
             action = self.notice_details.action
-            fn = None
-        transition(self.bar, -4)
         self.notice_label.setText(text.replace("\n", " "))
         error = bool(details) or text.startswith(("未完成", "请检查", "未能")) or "项未完成" in text
         key = (
@@ -1928,6 +1928,8 @@ class Window(QMainWindow):
         if self.notice.isVisible():
             transition(self.bar, 4)
         self.notice.hide()
+        self.notice_extra.hide()
+        self.notice_extra.setText("")
         self.notice_label.clear()
         self.notice_label.setToolTip("")
         self.notice_label.setAccessibleName("")
@@ -1935,8 +1937,10 @@ class Window(QMainWindow):
 
     def activate_notice(self):
         if self.notice_details.reasons:
-            self.notice_details.toggle()
-            return
+            return self.notice_details.toggle()
+        self.perform_notice()
+
+    def perform_notice(self):
         fn = self.notice_fn
         self.close_notice()
         if fn:

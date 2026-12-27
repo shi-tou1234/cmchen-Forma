@@ -127,6 +127,86 @@ def test_invalid_save_and_missing_result_warn_in_place(win, app, monkeypatch):
     assert win.stack.currentWidget() == win.tasks
 
 
+@pytest.mark.parametrize("width, with_new", [(360, True), (1160, False)])
+def test_skipped_duplicates_and_failures_keep_both_actions(win, app, width, with_new):
+    win.resize(width, 640)
+    home = win.home
+    original = dict(path="材料/清单.png", kind="png", bytes=90, mtime=8)
+    extra = dict(original, path="材料/手册.png")
+    broken = dict(path="私人目录/签单.pdf", error="文件为空，请重新下载。")
+    home.loaded({"items": [original.copy()]})
+    home.table.selectRow(0)
+    home.target.setCurrentIndex(home.outputs.index("webp"))
+    items = [original.copy(), broken, *([extra] if with_new else [])]
+    home.loaded({"items": items})
+    app.processEvents()
+    expected = [original["path"]] + ([extra["path"]] if with_new else [])
+    assert [item["path"] for item in home.items] == expected
+    assert "重复" in win.notice_label.text() and "未打开" in win.notice_label.text()
+    assert win.notice_action.isVisible() and win.notice_action.text() == "查看原因"
+    assert win.notice_extra.isVisible() and win.notice_extra.text() == "仍然添加"
+    assert "1 个重复文件" in win.notice_extra.toolTip() == win.notice_extra.accessibleDescription()
+    assert win.width() == width and win.notice_label.width() > 0
+    win.notice_action.click()
+    details = win.notice_details.toPlainText()
+    assert "签单.pdf" in details and "文件为空" in details and "私人目录" not in details
+    assert "清单.png" in details and "重复" in details
+    win.notice_extra.click()
+    app.processEvents()
+    assert [item["path"] for item in home.items] == [*expected, original["path"]]
+    assert home.indices() == [0] and home.target.currentData() == "webp"
+    assert win.notice_extra.isHidden() and win.notice_details.isHidden()
+    assert "签单.pdf" in win.notice_details.reasons and "清单.png" not in win.notice_details.reasons
+    win.notice_close.click()
+    assert not win.notice_fn and not win.notice_details.reasons
+
+
+def test_failed_only_import_shows_full_count_and_not_just_the_first_name(win):
+    win.home.loaded({"items": [dict(path=f"记录{i}.txt", error="文件为空") for i in range(3)]})
+    assert win.notice_label.text() == "3 个文件未能打开"
+    win.notice_action.click()
+    assert len(win.notice_details.toPlainText().splitlines()) == 3
+    assert not win.home.items and not win.notice_extra.isVisible()
+
+
+def test_full_mixed_batch_counts_fit_and_repeated_action_is_retired_on_close(win, app):
+    win.resize(360, 640)
+    win.set_motion(True)
+    app.processEvents()
+    existing = dict(path="清单.png", kind="png", bytes=90, mtime=8)
+    win.home.loaded({"items": [existing]})
+    repeated = [existing.copy() for _ in range(251)]
+    bad = [dict(path=f"清单{i}.pdf", error="文件为空") for i in range(249)]
+    win.home.loaded({"items": repeated + bad})
+    app.processEvents()
+    label = win.notice_label
+    assert "251" in label.text() and "249" in label.text()
+    assert label.fontMetrics().horizontalAdvance(label.text()) <= label.width()
+    assert win.notice_extra.isVisible() and win.notice_fn
+    win.notice_close.click()
+    assert win.notice_fn is None and not win.notice_details.reasons
+    assert len(win.home.items) == 1
+    win.message("另一项操作", "撤销", lambda: None)
+    assert win.notice_extra.isHidden() and win.notice_icon.isVisible()
+    assert not win.notice_extra.toolTip() and not win.notice_extra.accessibleDescription()
+    assert win.notice_action.text() == "撤销"
+
+
+def test_wrapped_names_do_not_need_sideways_scrolling(win, app):
+    win.set_motion(True)
+    win.resize(360, 640)
+    app.processEvents()
+    win.message("2 未打开", details=(
+        "发票副本.pdf · PDF 无法读取，请检查文件是否完整或重新下载。\n"
+        "项目说明.docx · 文档包损坏或内容不完整，请重新下载或另存一份。\n"
+        "材料清单.pdf · 重复文件，已跳过"
+    ))
+    win.notice_action.click()
+    app.processEvents()
+    view = win.notice_details
+    assert not view.horizontalScrollBar().isVisible() and view.horizontalScrollBar().maximum() == 0
+
+
 def test_only_offer_details_when_more_is_available_and_follow_resizing(win, app, monkeypatch):
     monkeypatch.setattr(ui.QMessageBox, "exec", lambda *_: pytest.fail("unexpected modal warning"))
     win.resize(1160, 760)

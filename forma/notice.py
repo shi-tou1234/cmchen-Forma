@@ -1,9 +1,36 @@
 """Read a notice in place without interrupting the active page."""
 
+from pathlib import Path
+
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import QPlainTextEdit
 
 from .motion import transition
+
+
+def report_import(page, errors, duplicates=()):
+    """A skipped duplicate must not hide a failed read, or vice versa."""
+    if not duplicates:
+        if errors:
+            title = errors[0] if len(errors) == 1 else f"{len(errors)} 个文件未能打开"
+            page.host.message(title, details="\n".join(errors))
+        return
+
+    def include():
+        page.loaded({"items": duplicates}, allow_duplicates=True)
+        report_import(page, errors)
+
+    title = f"已跳过 {len(duplicates)} 个重复文件"
+    details = ""
+    if errors:
+        title = f"未打开{len(errors)} · 重复{len(duplicates)}"
+        skipped = [f"{Path(item['path']).name} · 重复文件，已跳过" for item in duplicates]
+        details = "\n".join([*errors, *skipped])
+    page.host.message(title, "仍然添加", include, details=details)
+    if errors:
+        tip = f"只添加跳过的 {len(duplicates)} 个重复文件"
+        page.host.notice_extra.setToolTip(tip)
+        page.host.notice_extra.setAccessibleDescription(tip)
 
 
 class NoticeDetails(QPlainTextEdit):
@@ -77,8 +104,10 @@ class NoticeDetails(QPlainTextEdit):
         self.dismiss.stop()
         self.place()
         layer = transition(self.parentWidget(), -4, self.geometry())
-        self.setPlainText(self.reasons)
         self.show()
+        # The viewport takes its real width on show. Laying out while hidden
+        # can leave a stale document width and an unnecessary scrollbar.
+        self.setPlainText(self.reasons)
         self.raise_()
         if layer:
             layer.raise_()
