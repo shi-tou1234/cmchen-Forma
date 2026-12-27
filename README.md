@@ -152,10 +152,13 @@ python -m venv .env
 
 ## 开发与测试
 
+日常改动按[影响范围](docs/构建.md#日常自检)选用例，串行运行。下面以成品预览的文件替换与重读为例。
+
 ```powershell
 $env:PYTHONUTF8 = '1'
-.\.env\Scripts\python.exe -m pytest -q -s
+git diff --check
 .\.env\Scripts\python.exe -m ruff check --select F,E9 forma tests tools
+.\.env\Scripts\python.exe -m pytest --offscreen -q tests/test_source_changes.py -k explicit_reload
 ```
 
 在项目根目录按[构建文档](docs/构建.md)准备 LibreOffice 与 HEIF 引擎，再用新的输出目录打包。
