@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import os
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_engine import make_dng
 
 from forma.jobs import run
+from forma.sources import source_checks
 from tools.assemble import check_layout, check_version
 from tools.build_app import ROOT, icon_frames
 
@@ -93,6 +95,33 @@ def check_file_errors(root, good):
     else:
         raise AssertionError("Corrupt PDF opened unexpectedly")
     print("Mixed imports, localized errors and path privacy OK", flush=True)
+
+
+def check_source_changes(root):
+    path = root / "排队前.txt"
+    path.write_bytes(b"first")
+    job = dict(paths=[path], target="probe", options={"view": "preview", "text_only": True})
+    original = run(job)["items"][0]
+    assert original["text"] == "first" and original["bytes"] == 5
+    other = root / "替换.txt"
+    other.write_bytes(b"later" if original.get("file_id") else b"updated")
+    os.utime(other, ns=(original["mtime"],) * 2)
+    other.replace(path)
+    assert path.stat().st_mtime_ns == original["mtime"]
+    output = root / "核对副本.txt"
+    queued = dict(paths=[path], name=output.stem, target="rename", folder=str(root))
+    for request in (job, queued):
+        try:
+            run(dict(request, **source_checks([original])))
+        except ValueError as error:
+            assert "已变更" in str(error) and root.name not in str(error)
+        else:
+            raise AssertionError("Replacement accepted with previous input checks")
+        assert not output.exists()
+    current = run(job)["items"][0]
+    assert run(dict(queued, **source_checks([current])))["paths"] == [str(output)]
+    assert output.read_bytes() == path.read_bytes() == current["text"].encode()
+    print("Source replacement and explicit reimport OK", flush=True)
 
 
 def check_text(root):
@@ -254,6 +283,7 @@ def check(exe, root):
         with Image.open(convert(src, t)) as im:
             im.load()
     check_file_errors(root, src)
+    check_source_changes(root)
     check_text(root)
     check_project(root)
     check_tiff(root)
