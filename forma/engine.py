@@ -32,7 +32,7 @@ def source_info(path, kind):
 
 def pdf_thumbnails(paths, opts, work, progress):
     from . import images, pdf
-    from .pdfbookmarks import has_bookmarks
+    from .pdfbookmarks import chapter_pages, has_bookmarks
 
     # Validate the entire batch before spending time or disk space rendering it.
     remaining = min(MAX_WORKSPACE_PAGES, opts.get("remaining", MAX_WORKSPACE_PAGES))
@@ -61,6 +61,8 @@ def pdf_thumbnails(paths, opts, work, progress):
         done = 0
         reader = images.PageReader(stack)
         for i, doc in enumerate(docs):
+            if rows[i].get("has_bookmarks"):
+                rows[i]["chapter_pages"] = chapter_pages(doc)
             for j in range(rows[i]["count"]):
                 if doc is None:
                     # Decode only one image page at a time, without building a PDF.
