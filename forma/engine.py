@@ -103,6 +103,8 @@ def probe(paths, opts, work, progress):
                 require(k == "pdf", "此文件已不是 PDF，请检查所在目录。")
             if opts.get("image_only"):
                 require(k in IMAGE, "此文件已不是图片，请检查所在目录。")
+            if opts.get("csv_only"):
+                require(k == "csv", "此文件已不是 CSV，请检查所在目录。")
             item = source_info(path, k)
             if not mode and k == "xlsx":
                 from .sheets import worksheet_info
@@ -196,7 +198,12 @@ def probe(paths, opts, work, progress):
             elif mode == "preview" and k in ("txt", "csv", "md", "html"):
                 from .core import read_text
 
-                item["text"] = read_text(path)[:30000]
+                text = read_text(path)
+                item["text"] = text[:30_000]
+                if k == "csv" and opts.get("csv_only"):
+                    from .sheets import preview_csv
+
+                    item.update(preview_csv(text, opts.get("delimiter")))
             elif mode == "preview" and k in DOCS:
                 from .core import renderer
 
@@ -233,6 +240,8 @@ def execute(job, work, progress=lambda n: None):
     o = job.get("options", {})
     if target == "probe" and o.get("image_only"):
         require(all(p.is_file() for p in paths), "图片已移动或不存在，请检查所在目录。")
+    if target == "probe" and o.get("csv_only"):
+        require(all(p.is_file() for p in paths), "CSV 已移动或不存在，请检查所在目录。")
     if job.get("mtimes"):
         require([p.stat().st_mtime_ns for p in paths] == job["mtimes"], "源文件已变更，请重新导入")
     if target == "probe":

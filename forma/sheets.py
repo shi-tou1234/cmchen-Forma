@@ -1,6 +1,7 @@
 """Streaming CSV and XLSX data conversions. No spreadsheet application needed."""
 
 import csv
+import io
 import zipfile
 from contextlib import closing, contextmanager
 from itertools import chain, repeat
@@ -155,6 +156,23 @@ def preview_sheet(src, number):
         sheet = selected_sheet(sheets, number)
         data = sample_rows(values for _, values in worksheet_rows(sheet))
         return dict(data, title=sheet.title[:160], number=number, count=len(sheets))
+
+
+def preview_csv(text, delimiter=None):
+    """Read only the first records. Never evaluate formulas or modify the CSV."""
+    if delimiter is None:
+        try:
+            delimiter = csv.Sniffer().sniff(text[:4096], delimiters=",;\t").delimiter
+        except csv.Error:
+            delimiter = ","
+    require(delimiter in (",", ";", "\t"), "请选择逗号、分号或制表符作为分隔符。")
+    data = dict(delimiter=delimiter, more_text=len(text) > 30_000)
+    try:
+        with io.StringIO(text, newline="") as stream:
+            data["sample"] = sample_rows(csv.reader(stream, delimiter=delimiter, strict=True))
+    except csv.Error:
+        data["sample_error"] = "无法按当前分隔符拆成表格，请查看原文或换一个分隔符。"
+    return data
 
 
 def export_csv(src, selection, out, progress):
