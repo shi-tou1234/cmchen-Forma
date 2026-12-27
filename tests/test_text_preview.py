@@ -154,6 +154,9 @@ def test_repeated_enter_during_lookup_cannot_reset_the_search_to_the_first_hit(w
         key(d.body, Qt.Key_F3, Qt.ShiftModifier)
         wait_for(app, lambda: ready(d))
         assert d.match == [0, 6] and d.previous_match.isEnabled()
+        # Close via a plain key so QTest does not leave Shift active in the next table.
+        key(d.body, Qt.Key_Escape)
+        assert not d.isVisible() and not d.query.text()
 
     inspect_preview(win, path, inspect)
 
@@ -169,6 +172,7 @@ def test_renamed_text_series_bypasses_file_picker_and_recovers_missing_first(win
     history = win.settings.value("history")
     assert second.name in history
     win.tasks.table.selectRow(0)
+    assert win.tasks.previewbtn.isEnabled() and win.tasks.chosen()["paths"] == [str(first), str(second)]
 
     def inspect(d):
         wait_for(app, lambda: ready(d))
