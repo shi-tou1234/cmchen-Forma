@@ -229,3 +229,20 @@ def test_later_locked_part_can_unlock_the_series_if_the_first_is_missing(win, ap
 
     inspect_preview(win, first, inspect, from_history=True)
     assert not prompts and secret not in str(win.settings.value("history"))
+
+
+def test_pdf_zoom_shortcuts_match_image_results_and_stop_while_loading(win, app, tmp_path):
+    src = sample(tmp_path)
+
+    def inspect(dialog):
+        for key, zoom in [(Qt.Key_Equal, 1.25), (Qt.Key_Minus, 1), (Qt.Key_Plus, 1.25), (Qt.Key_0, 1)]:
+            QTest.keyClick(dialog, key, Qt.ControlModifier)
+            assert dialog.sheet.zoom == zoom
+        dialog.next.click()
+        assert not dialog.fit.isEnabled()
+        QTest.keyClick(dialog, Qt.Key_Equal, Qt.ControlModifier)
+        assert dialog.sheet.zoom == 1
+        wait_for(app, dialog.sheet.isVisible)
+        assert dialog.fit.isEnabled()
+
+    inspect_preview(win, src, inspect)

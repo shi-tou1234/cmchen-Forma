@@ -4,7 +4,7 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QEventLoop, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
@@ -255,6 +255,22 @@ def btn(text, fn, style="", pic=None):
     if fn:
         w.clicked.connect(lambda checked=False: fn())
     return w
+
+
+def preview_zoom(sheet, content):
+    shrink = btn("−", lambda: sheet.scale(0.8))
+    fit = btn("适应", lambda: sheet.scale(0))
+    grow = btn("＋", lambda: sheet.scale(1.25))
+    for button, label, keys in [
+        (shrink, "缩小" + content, ["Ctrl+-"]),
+        (fit, "适应窗口", ["Ctrl+0"]),
+        (grow, "放大" + content, ["Ctrl++", "Ctrl+="]),
+    ]:
+        button.setAccessibleName(label)
+        button.setToolTip(label + "  ·  " + " / ".join(keys))
+        for key in keys:
+            QShortcut(QKeySequence(key), button, activated=button.click)
+    return row(shrink, fit, grow), fit
 
 
 def combo(values, index=0):

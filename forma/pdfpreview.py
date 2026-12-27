@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from .resultpreview import ResultPreview
-from .widgets import box, btn, combo, focus_input, lbl, open_folder, row, spin
+from .widgets import box, btn, combo, focus_input, lbl, open_folder, preview_zoom, row, spin
 
 
 class PDFPreview(ResultPreview):
@@ -115,12 +115,7 @@ class PDFPreview(ResultPreview):
         feedback.addStretch()
         layout.addWidget(self.feedback)
         QShortcut(QKeySequence("F5"), self.retry, activated=self.retry.click)
-        self.fit = btn("适应", lambda: self.sheet.scale(0))
-        self.zoom = row(
-            btn("−", lambda: self.sheet.scale(0.8)),
-            self.fit,
-            btn("＋", lambda: self.sheet.scale(1.25)),
-        )
+        self.zoom, self.fit = preview_zoom(self.sheet, "页面")
         folder = btn("打开所在目录", lambda: open_folder(self.path), "link")
         layout.addWidget(row(self.zoom, None, folder))
         for key, fn in [
