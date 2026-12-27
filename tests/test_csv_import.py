@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from openpyxl import Workbook, load_workbook
+from PIL import Image
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
@@ -68,6 +69,27 @@ def test_csv_header_and_cell_markup_do_not_change_the_import_route(tmp_path, off
     assert core.detect(src) == "csv"
     result = execute(job(src), tmp_path)
     assert values(tmp_path / result["files"][0][0]) == rows
+
+
+def test_leading_bm_code_is_text_but_a_renamed_bitmap_is_still_a_bitmap(tmp_path, offline):
+    rows = [["BM001", "加工"], ["BM002", "装配"]]
+    src = csv_file(tmp_path, rows, ",", "utf-8")
+    assert core.detect(src) == "csv"
+    preview = dict(paths=[src], target="probe", options=dict(view="preview", csv_only=True))
+    assert execute(preview, tmp_path)["items"][0]["sample"]["rows"] == rows
+    result = execute(job(src), tmp_path)
+    assert values(tmp_path / result["files"][0][0]) == rows
+    Image.new("RGB", (8, 8), "green").save(src, format="BMP")
+    assert core.detect(src) == "bmp"
+    with pytest.raises(ValueError, match="不是 CSV"):
+        execute(preview, tmp_path)
+
+
+@pytest.mark.parametrize("control", ["\v", "\f"])
+def test_csv_unwritable_xml_controls_are_rejected_at_detection(tmp_path, control):
+    src = csv_file(tmp_path, [["标题", "代码"], ["项目", "甲" + control + "乙"]])
+    with pytest.raises(ValueError, match="文件内容"):
+        core.detect(src)
 
 
 def test_selected_separator_controls_real_csv_to_xlsx_conversion(tmp_path):
@@ -219,6 +241,22 @@ def test_calc_inference_and_manual_separator_reset_when_scope_changes(win, tmp_p
     assert panel.auto.isHidden() and not panel.options()
     view.target.setCurrentIndex(view.outputs.index("xlsx"))
     assert not panel.options()
+
+
+def test_auto_type_toggle_keeps_the_source_grid_and_selected_cell(win, app, tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "office", lambda: "present")
+    src = csv_file(tmp_path, [["编号", "金额"], ["0006", "20.00"]])
+    view = win.home
+    select_xlsx(view, src)
+    view.sample_btn.click()
+    grid = view.sample.table
+    wait_for(app, lambda: grid.rowCount() == 2)
+    grid.setCurrentCell(1, 1)
+    for state in (True, False):
+        view.csv_input.auto.setChecked(state)
+        assert ("Calc" in view.review.text()) == state
+        assert not view.sample.delay.isActive() and grid.rowCount() == 2
+        assert grid.currentItem().text() == "20.00"
 
 
 def test_input_preview_drops_stale_csv_data_and_selection(win, app, tmp_path, offline):

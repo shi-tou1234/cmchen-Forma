@@ -447,6 +447,10 @@ def binary_kind(p):
         (b"\0\0\1\0", "ico"),
     ]:
         if b.startswith(sig):
+            # CSV codes like BM001 share BMP's two-letter signature. The
+            # binary bitmap header also contains zero bytes before its pixels.
+            if k == "bmp" and ext == "csv" and b"\0" not in b[:18]:
+                continue
             return k
     if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
         return "webp"
@@ -454,7 +458,7 @@ def binary_kind(p):
 
 
 def check_csv_text(text):
-    require(not re.search(r"[\0-\x08\x0e-\x1f]", text), "文件内容无法识别")
+    require(not re.search(r"[\0-\x08\x0b\x0c\x0e-\x1f]", text), "文件内容无法识别")
     require(any(x in text for x in ",;\t\r\n"), "CSV 缺少字段或行分隔符")
 
 

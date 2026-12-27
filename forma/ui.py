@@ -439,7 +439,7 @@ class Convert(QWidget):
         props.addWidget(self.sheets)
         self.csv_input = CSVOptions()
         self.csv_input.changed.connect(self.review_options)
-        self.csv_input.changed.connect(self.update_sample)
+        self.csv_input.separator.currentIndexChanged.connect(self.update_sample)
         self.bind_sample(
             "csv", ("xlsx", "xls", "ods", "pdf"), "分列", self.sample,
             lambda item: self.sample.select(item, self.csv_input.separator.currentData()),
