@@ -1,14 +1,49 @@
 """Streaming CSV and XLSX data conversions. No spreadsheet application needed."""
 
 import csv
+import zipfile
 from contextlib import closing
 from itertools import chain, repeat
+
+from defusedxml import ElementTree as ET
 
 from .core import MAX_PACK_FILES, require
 
 MAX_CELLS = 5_000_000
 MAX_ROWS = 1_048_576
 MAX_COLUMNS = 16_384
+
+
+def worksheet_info(src):
+    """Read the two small index files after the normal document package checks."""
+    manifest = "xl/workbook.xml"
+    links = "xl/_rels/workbook.xml.rels"
+    try:
+        with zipfile.ZipFile(src) as book:
+            if any(book.getinfo(key).file_size > 4 * 1024**2 for key in (manifest, links)):
+                return {}
+            ids = {
+                rel.get("Id") for rel in ET.fromstring(book.read(links))
+                if rel.get("Type", "").endswith("/worksheet") and rel.get("TargetMode") != "External"
+            }
+            entries = ET.fromstring(book.read(manifest)).findall("{*}sheets/{*}sheet")
+    except (KeyError, ValueError, ET.ParseError, zipfile.BadZipFile):
+        # Do not break PDF / ODS conversion when an optional index is unavailable.
+        return {}
+    visible = []
+    hidden = 0
+    for entry in entries:
+        # Chart sheets also appear in workbook.xml but have no tabular data.
+        rel_id = next((v for k, v in entry.items() if k.endswith("}id")), None)
+        if not rel_id or rel_id not in ids:
+            continue
+        if entry.get("state", "visible") != "visible":
+            hidden += 1
+        else:
+            visible.append(entry.get("name", "")[:160])
+            if len(visible) > MAX_PACK_FILES:
+                return {}
+    return {"worksheets": visible, "hidden_sheets": hidden}
 
 
 def import_csv(src, out):

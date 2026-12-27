@@ -104,6 +104,10 @@ def probe(paths, opts, work, progress):
             if opts.get("image_only"):
                 require(k in IMAGE, "此文件已不是图片，请检查所在目录。")
             item = source_info(path, k)
+            if not mode and k == "xlsx":
+                from .sheets import worksheet_info
+
+                item.update(worksheet_info(path))
             if not mode and k == "pdf":
                 import pymupdf
 
