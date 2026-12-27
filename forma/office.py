@@ -9,6 +9,7 @@ from contextlib import suppress
 
 from . import pdf, sheets
 from .core import COM_APPS, ENGINES, SLIDE, WORD, office, read_text, renderer, require
+from .errors import FormaError
 
 PROFILE = """<?xml version="1.0" encoding="UTF-8"?>
 <oor:items xmlns:oor="http://openoffice.org/2001/registry">
@@ -115,8 +116,8 @@ def desktop_pdf(src, kind, provider, dest):
             doc = collection.Open(str(src), -1, 0, 0)
             doc.SaveAs(str(dest), 32)
     except pythoncom.com_error as exc:
-        raise ValueError(
-            f"{ENGINES[provider]} 无法导出，请检查组件、激活状态或更换引擎 ({exc.hresult})"
+        raise FormaError(
+            f"{ENGINES[provider]} 无法导出，请检查组件、激活状态或更换引擎。"
         ) from exc
     finally:
         if doc is not None:

@@ -12,6 +12,7 @@ from defusedxml import ElementTree as ET
 from PIL import ExifTags, Image, ImageChops, ImageOps
 
 from .core import HEIF, MAX_PAGES, MAX_PIXELS, check_pixels, require, size
+from .errors import BAD_IMAGE, FormaError
 
 
 def heif(src, dest, q=88, limit=0):
@@ -169,9 +170,9 @@ def preview(path, kind, details):
         im.info.pop("exif", None)
         current = path.stat()
     except FileNotFoundError as error:
-        raise ValueError("图片已移动或不存在，请检查所在目录。") from error
+        raise FormaError("图片已移动或不存在，请检查所在目录。") from error
     except OSError as error:
-        raise ValueError("图片无法读取，请检查文件是否完整及是否有读取权限。") from error
+        raise FormaError(BAD_IMAGE) from error
     require(
         current.st_mtime_ns == details["mtime"] and current.st_size == details["bytes"],
         "图片已变更，请重新读取。",

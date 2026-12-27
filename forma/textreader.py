@@ -2,7 +2,7 @@
 
 import re
 
-from .core import binary_kind, read_text, require
+from .core import binary_kind, check_text_controls, read_text, require
 
 PART_SIZE = 30_000
 TEXT_KINDS = {"txt": "txt", "log": "txt", "md": "md", "markdown": "md", "html": "html", "htm": "html"}
@@ -46,7 +46,7 @@ def read_part(path, options):
     kind = text_kind(path)
     require(kind and not binary_kind(path), "此文件已不是可预览的文本，请检查所在目录。")
     text = read_text(path)
-    require(not re.search(r"[\0-\x08\x0e-\x1f]", text), "文件内容无法识别")
+    check_text_controls(text)
     # Match Qt's line endings so offsets stay stable across CRLF and LF inputs.
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     parts = max(1, (len(text) + PART_SIZE - 1) // PART_SIZE)

@@ -1,5 +1,6 @@
 """Forma desktop shell and serial task queue."""
 
+from html import escape
 import json
 import stat
 import sys
@@ -62,9 +63,11 @@ from .core import (
 )
 from .csvoptions import CSVOptions
 from .editor import Editor
+from .errors import OUTPUT_FOLDER, FormaError, error_text
 from .slideoptions import SlideOptions
 from .slidepreview import SlidePreview
 from .motion import TAP, TRAVEL, Check, Counter, Indicator, Progress, Tween, color, transition
+from .notice import NoticeDetails, report_import
 from .pdfoptions import SplitOptions, bookmark_option, searchable_option
 from .pdfview import PDFView
 from .sheetoptions import SheetOptions
@@ -621,9 +624,7 @@ class Convert(QWidget):
             else:
                 valid.append(item)
         if not valid:
-            if errors:
-                self.host.message(errors[0], details="\n".join(errors))
-            return
+            return report_import(self, errors)
         kinds = [it["kind"] for it in valid]
         if self.docs and any(k in IMAGE for k in kinds):
 
@@ -647,12 +648,8 @@ class Convert(QWidget):
                 (duplicates if key in known else unique).append(it)
                 known.add(key)
             valid = unique
-            if duplicates:
-                def include():
-                    self.loaded({"items": duplicates}, allow_duplicates=True)
-                self.host.message(f"已跳过 {len(duplicates)} 个重复文件", "仍然添加", include)
-                if not valid:
-                    return
+            if not valid:
+                return report_import(self, errors, duplicates)
             kinds = [it["kind"] for it in valid]
         selected = self.indices() if self.items else []
         if not self.items:
@@ -674,8 +671,7 @@ class Convert(QWidget):
             self.host.message("压缩图片需要选择图片。已列出这些文件可用的格式。")
         elif action and action != "compress" and action not in self.outputs and not self.awaiting_merge:
             self.host.message("这些文件无法直接完成此操作，已列出可以保存的格式。")
-        if errors:
-            self.host.message(f"{len(errors)} 个文件未能打开", details="\n".join(errors))
+        report_import(self, errors, duplicates)
 
     def refresh(self, selected=()):
         n = len(self.items)
@@ -1531,6 +1527,9 @@ class Window(QMainWindow):
         self.notice_owner = None
         notice.addWidget(self.notice_label, 1)
         notice.addWidget(self.notice_action)
+        self.notice_extra = btn("", self.perform_notice, "link")
+        self.notice_extra.hide()
+        notice.addWidget(self.notice_extra)
         self.notice_close = btn("关闭", self.close_notice, "quiet")
         notice.addWidget(self.notice_close)
         self.dismiss = QTimer(self)
@@ -1554,6 +1553,7 @@ class Window(QMainWindow):
         footer.addWidget(self.status, 0, 0)
         footer.addWidget(self.notice, 0, 0)
         content.addWidget(self.bar)
+        self.notice_details = NoticeDetails(self)
         shell.addWidget(stage, 1)
         self.engine = self.settings.value("officeEngine", "auto")
         if self.engine not in ENGINES:
@@ -1744,6 +1744,8 @@ class Window(QMainWindow):
     def goto(self, i):
         old = self.stack.currentIndex()
         if old != i:
+            if not self.notice_details.isHidden():
+                self.close_notice()
             transition(self.stack, -7 if i > old else 7, duration=TRAVEL)
         self.stack.setCurrentIndex(i)
         if old != i and hasattr(self.stack, "_outgoing"):
@@ -1879,10 +1881,15 @@ class Window(QMainWindow):
         return icon(key, ink)
 
     def message(self, text, action="", fn=None, timeout=6500, details="", *, owner=None):
-        if details:
-            action = "查看原因"
-            fn = lambda: warn(self, details)
+        self.notice_details.reset(details)
         transition(self.bar, -4)
+        self.notice_extra.setText(action if details else "")
+        self.notice_extra.setToolTip("")
+        self.notice_extra.setAccessibleDescription("")
+        self.notice_extra.setVisible(bool(details and action and fn))
+        self.notice_icon.setVisible(self.notice_extra.isHidden())
+        if details:
+            action = self.notice_details.action
         self.notice_label.setText(text.replace("\n", " "))
         error = bool(details) or text.startswith(("未完成", "请检查", "未能")) or "项未完成" in text
         key = (
@@ -1895,35 +1902,45 @@ class Window(QMainWindow):
             else "tasks"
         )
         self.notice_icon.setPixmap(self.state_icon(key).pixmap(18, 18))
-        self.notice_label.setToolTip(details or text)
+        self.notice_label.setToolTip(f"<qt>{escape(text)}</qt>")
         self.notice_label.setAccessibleName(text)
         self.notice_action.setText(action)
         self.notice_action.setVisible(bool(action))
         self.notice_fn = fn
         self.notice_owner = owner
         self.notice.show()
+        self.notice_details.sync_action()
         self.status.setEnabled(False)
         self.notice.raise_()
         if hasattr(self.bar, "_outgoing"):
             self.bar._outgoing.raise_()
         self.dismiss.stop()
+        self.dismiss.setInterval(timeout)
         if timeout:
-            self.dismiss.start(timeout)
+            self.dismiss.start()
 
     def close_notice(self):
         self.dismiss.stop()
+        self.notice_details.reset()
         # A deferred import can hold the whole decoded document until its action is released.
         self.notice_fn = None
         self.notice_owner = None
         if self.notice.isVisible():
             transition(self.bar, 4)
         self.notice.hide()
+        self.notice_extra.hide()
+        self.notice_extra.setText("")
         self.notice_label.clear()
         self.notice_label.setToolTip("")
         self.notice_label.setAccessibleName("")
         self.status.setEnabled(True)
 
     def activate_notice(self):
+        if self.notice_details.reasons:
+            return self.notice_details.toggle()
+        self.perform_notice()
+
+    def perform_notice(self):
         fn = self.notice_fn
         self.close_notice()
         if fn:
@@ -1972,8 +1989,10 @@ class Window(QMainWindow):
             self.enqueue(jobs)
 
     def completed(self, record):
-        # A background save must not replace a pending import or its cancel action.
-        if self.reader or (self.notice.isVisible() and self.notice_fn and not self.dismiss.isActive()):
+        # Keep an active read, a pending decision or a list the user is reading.
+        if self.reader or self.notice_details.isVisible():
+            return
+        if self.notice.isVisible() and self.notice_fn and not self.dismiss.isActive():
             return
         if record["state"] == "已完成":
             paths = record["paths"]
@@ -2112,10 +2131,10 @@ class Window(QMainWindow):
             for j in jobs:
                 safe_name(j["name"])
                 if not Path(j["folder"]).is_absolute():
-                    raise ValueError("请设置完整的输出目录")
+                    raise FormaError(OUTPUT_FOLDER)
                 local(j["folder"])
         except (OSError, ValueError, RuntimeError) as e:
-            self.message("未能添加任务 · " + str(e))
+            self.message("未能添加任务 · " + error_text(e))
             return False
         # Keep editor revisions in memory only. Most jobs are their own key.
         pending = [r["queue_key"] for r in self.tasks.rows if r["state"] in ("等待中", "转换中")]

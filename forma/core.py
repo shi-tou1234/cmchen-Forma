@@ -5,6 +5,7 @@ import csv
 import os
 import re
 import shutil
+import stat
 import sys
 import zipfile
 from functools import lru_cache
@@ -12,6 +13,8 @@ from pathlib import Path, PurePosixPath
 
 import olefile
 from defusedxml import ElementTree as ET
+
+from .errors import BAD_ARCHIVE, MISSING, FormaError
 
 HOME = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
 DATA = Path(getattr(sys, "_MEIPASS", HOME)) / "assets"
@@ -106,7 +109,7 @@ def has_project_suffix(path):
 
 def require(ok, why):
     if not ok:
-        raise ValueError(why)
+        raise FormaError(why)
 
 
 def split_ranges(count, every=1, after=None):
@@ -183,7 +186,7 @@ def numbered_name(name, n, *, limit=MAX_NAME):
         if len((candidate + suffix).encode("utf-16-le")) <= 2 * MAX_FILENAME_UNITS:
             return safe_name(candidate + suffix, limit=limit)
         room -= 1
-    raise ValueError("文件扩展名过长，无法自动编号")
+    raise FormaError("文件扩展名过长，无法自动编号")
 
 
 def reserve_name(name, used, counters, *, existing=(), limit=MAX_NAME):
@@ -299,14 +302,14 @@ def decode_text(data, *, partial=False):
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         encodings = ("utf-16",)
     else:
-        require(b"\0" not in data, "无法识别的二进制内容")
+        require(b"\0" not in data, "无法识别的二进制内容。若为文本，请另存为 UTF-8 后重试。")
         encodings = ("utf-8-sig", "gb18030")
     for enc in encodings:
         try:
             return codecs.getincrementaldecoder(enc)().decode(data, final=not partial)
         except UnicodeError:
             pass
-    raise ValueError("文本需要 UTF-8、UTF-16 或 GB18030 编码")
+    raise FormaError("无法识别文本编码，请另存为 UTF-8、UTF-16 或 GB18030。")
 
 
 def inspect_zip(p):
@@ -400,11 +403,17 @@ def inspect_zip(p):
             for k, s in [("odt", "text"), ("ods", "spreadsheet"), ("odp", "presentation")]:
                 if mime == "application/vnd.oasis.opendocument." + s:
                     return k
-    raise ValueError(INVALID_PROJECT if has_project_suffix(p) else "无法识别的 Office 文档包")
+    raise FormaError(INVALID_PROJECT if has_project_suffix(p) else "无法识别的 Office 文档包")
 
 
 def binary_kind(p):
-    require(p.is_file() and 0 < p.stat().st_size <= MAX_SIZE, "文件不存在、为空或超过 512 MiB")
+    try:
+        info = p.stat()
+    except FileNotFoundError as error:
+        raise FormaError(MISSING) from error
+    require(stat.S_ISREG(info.st_mode), "请选择普通文件，不能直接打开文件夹或设备。")
+    require(info.st_size > 0, "文件为空，请重新下载或另存一份。")
+    require(info.st_size <= MAX_SIZE, f"文件超过 {MAX_SIZE // 1024**2} MiB，请选择较小的副本。")
     with p.open("rb") as f:
         b = f.read(8192)
     ext = p.suffix.lower()[1:]
@@ -414,7 +423,7 @@ def binary_kind(p):
         try:
             return inspect_zip(p)
         except zipfile.BadZipFile as error:
-            raise ValueError(INVALID_PROJECT if has_project_suffix(p) else "文档包损坏或内容不完整。") from error
+            raise FormaError(INVALID_PROJECT if has_project_suffix(p) else BAD_ARCHIVE) from error
     if b.startswith(olefile.MAGIC):
         with olefile.OleFileIO(str(p)) as db:
             require(
@@ -435,7 +444,7 @@ def binary_kind(p):
             ]:
                 if db.exists(s):
                     return k
-        raise ValueError("未知的复合文档")
+        raise FormaError("未知的复合文档")
     if b.startswith(b"{\\rtf"):
         require(
             p.stat().st_size < 32 * 1024**2
@@ -473,8 +482,14 @@ def binary_kind(p):
     return None
 
 
+def check_text_controls(text, *, csv_input=False):
+    # A text document may contain form feeds and vertical tabs. An XLSX cell cannot.
+    pattern = r"[\0-\x08\x0b\x0c\x0e-\x1f]" if csv_input else r"[\0-\x08\x0e-\x1f]"
+    require(not re.search(pattern, text), "文件内容含不支持的控制字符，请清理后重新导入。")
+
+
 def check_csv_text(text):
-    require(not re.search(r"[\0-\x08\x0b\x0c\x0e-\x1f]", text), "文件内容无法识别")
+    check_text_controls(text, csv_input=True)
     require(any(x in text for x in ",;\t\r\n"), "CSV 缺少字段或行分隔符")
 
 
@@ -488,7 +503,7 @@ def detect(p):
         # Markup and heading characters are ordinary CSV cell contents.
         check_csv_text(s)
         return "csv"
-    require(not re.search(r"[\0-\x08\x0e-\x1f]", s), "文件内容无法识别")
+    check_text_controls(s)
     if re.search(r"<svg(?:\s|>)", s[:4096], re.I):
         require(ET.fromstring(s).tag.split("}")[-1] == "svg", "SVG 结构不正确")
         return "svg"
@@ -503,7 +518,7 @@ def detect(p):
         csv.Sniffer().sniff(s[:4096], delimiters=",;\t")
         return "csv"
     except csv.Error:
-        raise ValueError("不支持的格式，纯文本请使用 .txt 或 .md") from None
+        raise FormaError("不支持的格式，纯文本请使用 .txt 或 .md") from None
 
 
 def size(n):

@@ -11,9 +11,11 @@ import time
 from pathlib import Path
 
 from .core import HOME, MAX_NAME, MAX_OUTPUT, local, numbered_name, require, safe_name
+from .errors import CANCELLED, TIMEOUT, FormaError
 
 MAX_COPIES = 10_000
 LEGACY_PATH_UNITS = 260
+TOO_MANY_COPIES = "同名文件过多，请换一个名称"
 
 
 def bind_process(proc):
@@ -53,7 +55,7 @@ def preflight_numbers(folder, files, cancel):
         key = name.casefold()
         for n in range(counters.get(key, 1), MAX_COPIES + 1):
             if cancel.is_set():
-                raise InterruptedError("任务已取消")
+                raise InterruptedError(CANCELLED)
             filename = name if n == 1 else numbered_name(name, n)
             folded = filename.casefold()
             if folded in taken:
@@ -69,7 +71,7 @@ def preflight_numbers(folder, files, cancel):
                     and exc.winerror in (3, 206)
                     and len(str(dest).encode("utf-16-le")) >= 2 * LEGACY_PATH_UNITS
                 ):
-                    raise ValueError("输出路径过长，请缩短文件名或选择较短的保存目录。") from exc
+                    raise FormaError("输出路径过长，请缩短文件名或选择较短的保存目录。") from exc
                 if not isinstance(exc, FileNotFoundError):
                     raise
                 taken.add(folded)
@@ -77,7 +79,7 @@ def preflight_numbers(folder, files, cancel):
                 numbers.append(n)
                 break
         else:
-            raise ValueError("同名文件过多，请换一个名称")
+            raise FormaError(TOO_MANY_COPIES)
     return numbers
 
 
@@ -92,10 +94,10 @@ def publish(work, files, folder, cancel):
         for i, (src, _) in enumerate(files):
             require((work / src).resolve().parent == resolved_work, "任务输出路径异常")
             if cancel.is_set():
-                raise InterruptedError("任务已取消")
+                raise InterruptedError(CANCELLED)
             shutil.copyfile(work / src, Path(cache) / str(i))
         if cancel.is_set():
-            raise InterruptedError("任务已取消")
+            raise InterruptedError(CANCELLED)
         for i, (_, name) in enumerate(files):
             tmp = Path(cache) / str(i)
             for n in range(numbers[i], MAX_COPIES + 1):
@@ -110,7 +112,7 @@ def publish(work, files, folder, cancel):
                 results.append(str(dest))
                 break
             else:
-                raise ValueError("同名文件过多，请换一个名称")
+                raise FormaError(TOO_MANY_COPIES)
     return results
 
 
@@ -125,7 +127,7 @@ def run(job, callback=lambda n: None, cancel=None, timeout=300):
         except InterruptedError:
             raise
         except (OSError, MemoryError) as error:
-            raise ValueError("未能准备图层工程，请检查本机可用空间后重试。") from error
+            raise FormaError("未能准备图层工程，请检查本机可用空间后重试。") from error
     job = dict(job, paths=[str(local(p)) for p in job["paths"]])
     with tempfile.TemporaryDirectory(prefix="forma-", ignore_cleanup_errors=True) as tmp:
         work = Path(tmp)
@@ -162,10 +164,10 @@ def run(job, callback=lambda n: None, cancel=None, timeout=300):
             next_check = start + 2
             while proc.poll() is None:
                 if cancel.wait(0.075):
-                    raise InterruptedError("任务已取消")
+                    raise InterruptedError(CANCELLED)
                 now = time.monotonic()
                 if now - start > timeout:
-                    raise TimeoutError("任务超时，可在设置中延长时限")
+                    raise TimeoutError(TIMEOUT)
                 if now > next_check:
                     next_check = now + 2
                     try:
@@ -192,11 +194,11 @@ def run(job, callback=lambda n: None, cancel=None, timeout=300):
                     proc.kill()
             proc.wait()
         if cancel.is_set():
-            raise InterruptedError("任务已取消")
+            raise InterruptedError(CANCELLED)
         require((work / "result.json").exists(), "处理进程异常退出，请检查文件或内存限制")
         result = json.loads((work / "result.json").read_text(encoding="utf-8"))
         if "error" in result:
-            raise ValueError(result["error"])
+            raise FormaError(result["error"])
         if job["target"] == "probe":
             result["previews"] = {p.stem: p.read_bytes() for p in work.glob("*.png")}
             if result["items"] and "project" in result["items"][0]:

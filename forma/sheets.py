@@ -10,6 +10,7 @@ from itertools import chain, islice, repeat
 from defusedxml import ElementTree as ET
 
 from .core import MAX_PACK_FILES, binary_kind, check_csv_text, decode_text, detect, require
+from .errors import FormaError
 
 MAX_CELLS = 5_000_000
 MAX_ROWS = 1_048_576
@@ -217,7 +218,7 @@ def prepare_csv(text, dest, delimiter, *, literal=False):
                     for s in values
                 )
         except csv.Error:
-            raise ValueError("CSV 无法分列，请检查分隔符、引号和字段长度。") from None
+            raise FormaError("CSV 无法分列，请检查分隔符、引号和字段长度。") from None
 
 
 def read_csv_result(path, delimiter=None):

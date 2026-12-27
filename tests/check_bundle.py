@@ -75,6 +75,26 @@ def desktop(exe):
             proc.wait()
 
 
+def check_file_errors(root, good):
+    pdf, photo = root / "截断文档.dat", root / "损坏照片.dat"
+    pdf.write_bytes(b"%PDF-1.7\ntruncated")
+    photo.write_bytes(b"\x89PNG\r\n\x1a\n")
+    paths = [pdf, good, photo]
+    broken, valid, unreadable = run(dict(paths=paths, target="probe"))["items"]
+    assert valid["kind"] == "png" and valid["dims"] == [256, 180]
+    assert "PDF" in broken["error"] and "图片" in unreadable["error"]
+    for row, path in ((broken, pdf), (unreadable, photo)):
+        assert row["path"] == str(path) and "完整" in row["error"]
+        assert root.name not in row["error"] and path.name not in row["error"]
+    try:
+        run(dict(paths=[pdf], target="probe", options={"view": "pdf"}))
+    except ValueError as exc:
+        assert str(exc) == broken["error"]
+    else:
+        raise AssertionError("Corrupt PDF opened unexpectedly")
+    print("Mixed imports, localized errors and path privacy OK", flush=True)
+
+
 def check_text(root):
     path = root / "识别原文.md"
     needle = "📝[B].核对"
@@ -233,6 +253,7 @@ def check(exe, root):
     for t in ("jpg", "webp", "avif", "tiff", "ico"):
         with Image.open(convert(src, t)) as im:
             im.load()
+    check_file_errors(root, src)
     check_text(root)
     check_project(root)
     check_tiff(root)
