@@ -185,7 +185,7 @@ def test_project_mouse_open_shows_the_save_action_without_a_second_scroll(win, a
 
 
 def test_flattened_export_never_discards_unsaved_project_edits(win, app, tmp_path, monkeypatch):
-    ed, _ = edit(win, app, tmp_path)
+    ed, src = edit(win, app, tmp_path)
     hints = []
 
     def accept_image(dialog):
@@ -196,6 +196,14 @@ def test_flattened_export_never_discards_unsaved_project_edits(win, app, tmp_pat
     monkeypatch.setattr(QDialog, "exec", accept_image)
     (photo,) = saved_files(win, app, ed.export)
     assert not ed.dirty() and photo.suffix == ".png" and "工程" not in hints[-1]
+    record = win.tasks.rows[-1]
+    job = record["job"]
+    snapshot = Path(job["paths"][0])
+    assert job["sizes"] == [snapshot.stat().st_size]
+    assert record["before"] == src.stat().st_size != snapshot.stat().st_size
+    saved = json.loads(win.settings.value("history"))[-1]
+    assert saved["before"] == record["before"] and saved["paths"] == [str(photo)]
+    assert not {"sizes", "mtimes", "file_ids", "change_times", "job"} & saved.keys()
     ed.project_button.click()
     (project,) = saved_files(win, app, ed.project_save.save)
     initial = project.read_bytes()

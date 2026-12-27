@@ -7,6 +7,7 @@ import zlib
 from .core import INVALID_PROJECT as INVALID
 from .core import MAX_SIZE, local, require
 from .errors import CANCELLED, FormaError
+from .sources import source_checks, source_info
 
 MANIFEST = "project.json"
 MAX_MANIFEST = 128 * 1024
@@ -79,7 +80,7 @@ def prepare_snapshot(job, cancel):
                         raise InterruptedError(CANCELLED)
                     strip = im.crop((0, y, im.width, min(y + rows, im.height)))
                     snapshot.write(strip.tobytes())
-        job["mtimes"] = [path.stat().st_mtime_ns]
+        job.update(source_checks([source_info(path)]))
     except Exception:
         path.unlink(missing_ok=True)
         raise

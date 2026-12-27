@@ -72,6 +72,7 @@ from .pdfoptions import SplitOptions, bookmark_option, searchable_option
 from .pdfview import PDFView
 from .sheetoptions import SheetOptions
 from .sheetpreview import SheetPreview
+from .sources import source_checks, source_info
 from .widgets import (
     Elided,
     Location,
@@ -1052,13 +1053,15 @@ class Convert(QWidget):
         item = active[0]
         scan_pdf = multipage_tiff(item) and self.target.currentData() in ("pdf", "merge")
         if len(active) == 1 and item["kind"] in IMAGE and not scan_pdf:
-            self.host.import_paths([item["path"]], "image")
+            self.host.import_paths([item["path"]], "image", checks=source_checks(active))
         elif all(it["kind"] in PDF_INPUTS for it in active):
             if minimum_pages(active) > MAX_WORKSPACE_PAGES:
                 return self.host.message(f"整理 PDF 最多 {MAX_WORKSPACE_PAGES} 页，请减少所选文件或直接转换。")
-            self.host.import_paths([it["path"] for it in active], "pdf", True, self.password.text())
+            self.host.import_paths(
+                [it["path"] for it in active], "pdf", True, self.password.text(), checks=source_checks(active)
+            )
         else:
-            preview(self, item["path"], source_kind=item["kind"])
+            preview(self, item["path"], source=item)
 
     def submit(self):
         t = self.target.currentData()
@@ -1433,7 +1436,7 @@ class Tasks(QWidget):
             except OSError:
                 continue
             if stat.S_ISREG(info.st_mode):
-                items.append({"path": p, "bytes": info.st_size, "mtime": info.st_mtime_ns})
+                items.append(source_info(p, info=info))
         if not items:
             return warn(self, "结果文件已不存在")
         if len(items) > MAX_PACK_FILES:
@@ -1791,7 +1794,7 @@ class Window(QMainWindow):
         w.original_title = title
         return w
 
-    def read_files(self, page, paths, action=None, replace=False, pw="", *, project_only=False):
+    def read_files(self, page, paths, action=None, replace=False, pw="", *, project_only=False, checks=None):
         if self.reader:
             self.message("正在读取上一批文件。", "取消读取", self.reader.stop.set, timeout=0)
             return
@@ -1809,6 +1812,7 @@ class Window(QMainWindow):
                 target="probe",
                 paths=list(map(str, files)),
                 options=options,
+                **(checks or {}),
             ),
             180,
         )
@@ -1825,7 +1829,7 @@ class Window(QMainWindow):
                 self, "打开 PDF", "请输入这份文件的打开密码", QLineEdit.Password
             )
             if ok and password:
-                self.read_files(page, paths, action, replace, password)
+                self.read_files(page, paths, action, replace, password, project_only=project_only, checks=checks)
 
         def done():
             delay.stop()
@@ -2075,9 +2079,9 @@ class Window(QMainWindow):
         self.goto(["convert", "image", "pdf", "doc"].index(mode))
         return self.stack.currentWidget()
 
-    def import_paths(self, paths, mode, replace=False, pw="", *, project_only=False):
+    def import_paths(self, paths, mode, replace=False, pw="", *, project_only=False, checks=None):
         if page := self.import_page(paths, mode):
-            self.read_files(page, paths, replace=replace, pw=pw, project_only=project_only)
+            self.read_files(page, paths, replace=replace, pw=pw, project_only=project_only, checks=checks)
 
     def dispatch(self, paths, mode, replace=False):
         page = self.import_page(paths, mode)
@@ -2118,7 +2122,7 @@ class Window(QMainWindow):
     def job(self, items, t, opts, name, folder):
         return dict(
             paths=[str(i["path"]) for i in items],
-            mtimes=[i["mtime"] for i in items],
+            **source_checks(items),
             target=t,
             options=opts.copy(),
             name=name.strip(),
@@ -2218,24 +2222,20 @@ class Window(QMainWindow):
         path = Path(self.temp.name) / (str(time.time_ns()) + ".png")
         im.info.clear()
         im.save(path, compress_level=1)
-        self.enqueue(
-            [
-                self.job(
-                    [
-                        dict(
-                            path=path,
-                            bytes=Path(src).stat().st_size if Path(src).exists() else path.stat().st_size,
-                            mtime=path.stat().st_mtime_ns,
-                        )
-                    ],
-                    RASTER[fmt.currentIndex()],
-                    dict(quality=quality.value()),
-                    output_stem(name.text(), RASTER[fmt.currentIndex()]) or Path(src).stem + "-编辑",
-                    folder.text(),
-                )
-            ],
-            saved=mark_saved,
+        target = RASTER[fmt.currentIndex()]
+        job = self.job(
+            [source_info(path)],
+            target,
+            dict(quality=quality.value()),
+            output_stem(name.text(), target) or Path(src).stem + "-编辑",
+            folder.text(),
         )
+        # Compare the result to the original, but validate the actual editor snapshot.
+        try:
+            job["before"] = Path(src).stat().st_size
+        except OSError:
+            pass
+        self.enqueue([job], saved=mark_saved)
 
     def closeEvent(self, e):
         issues = []

@@ -6,6 +6,7 @@ from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import QComboBox, QDialog, QPushButton, QScrollArea
 
 from .pdfview import Sheet
+from .sources import file_version
 from .widgets import Elided, PreviewReader, btn, combo, focus_input, lbl, row, spin
 
 
@@ -13,7 +14,7 @@ class PreviewDialog(PreviewReader, QDialog):
     def __init__(self, parent, series):
         super().__init__(parent)
         self.series = series
-        self.mtimes = {}
+        self.versions = {}
         self.setup_reader(80)
 
     def setup_files(self, layout, kind, unit, *, modifier=""):
@@ -65,7 +66,11 @@ class PreviewDialog(PreviewReader, QDialog):
         self.resize(min(860, window.width()), min(740, window.height() - 26))
 
     def schedule(self):
-        self.request_read(self.path, self.mtimes.get(self.path), view="preview", **self.preview_options())
+        self.request_read(self.path, self.versions.get(self.path), view="preview", **self.preview_options())
+
+    def remember(self, item):
+        # Remember just the version, never the text, cells or image bytes of other files.
+        self.versions[self.path] = file_version(item)
 
     def done(self, result):
         self.cancel_read(wait=True)
@@ -85,7 +90,7 @@ class ResultPreview(PreviewDialog):
         super().schedule()
 
     def show_image(self, result):
-        self.mtimes[self.path] = result["items"][0]["mtime"]
+        self.remember(result["items"][0])
         pm = QPixmap()
         pm.loadFromData(result["previews"]["image"])
         self.sheet.display(pm)

@@ -67,14 +67,15 @@ def test_retry_discards_the_old_page_matches_and_outline_before_reading_a_replac
         assert dialog.retry.isVisible() and dialog.retry.isEnabled()
         for key in (Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_F3):
             QTest.keyClick(dialog, key)
-        assert completed(dialog) and dialog.mtimes[str(src)] == old
+        assert completed(dialog) and dialog.versions[str(src)].mtime == old
         QTest.keyClick(dialog, Qt.Key_F5)
         wait_for(app, lambda: dialog.transcript.toPlainText() == "First Rose")
         assert dialog.sheet.isVisible() and not dialog.retry.isVisible()
         assert dialog.page.isEnabled() and dialog.page.value() == dialog.page.maximum() == 1
         assert dialog.matches == [0] and dialog.bookmarks.count() == 1
         assert "First Rose" in dialog.bookmarks.currentText()
-        assert dialog.mtimes[str(src)] == src.stat().st_mtime_ns and dialog.fit.isEnabled()
+        assert dialog.versions[str(src)].mtime == src.stat().st_mtime_ns and dialog.fit.isEnabled()
+        assert dialog.versions[str(src)].bytes == len(changed)
         assert src.read_bytes() == changed
 
     inspect_preview(win, src, inspect)

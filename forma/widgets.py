@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 from .errors import error_text
 from .jobs import run
 from .motion import Button, Card, Tween, transition
+from .sources import source_checks
 
 ICONS = {
     "chevron": "M9 6l6 6-6 6",
@@ -513,11 +514,11 @@ class PreviewReader:
                 self.worker.wait()
                 self.worker = None
 
-    def request_read(self, path, mtime, **options):
+    def request_read(self, path, version, **options):
         self.cancel_read()
         self.pending_read = dict(target="probe", paths=[path], options=options)
-        if mtime is not None:
-            self.pending_read["mtimes"] = [mtime]
+        if version is not None:
+            self.pending_read.update(source_checks([version._asdict()]))
         self.delay.start()
 
     def start_read(self):
@@ -545,8 +546,9 @@ class PreviewReader:
         self.status.setText(message[:160])
 
 
-def probe(parent, paths, view="", *, on_error=None, **opts):
-    task = Worker(dict(target="probe", paths=list(map(str, paths)), options=dict(view=view, **opts)), 180)
+def probe(parent, paths, view="", *, on_error=None, checks=None, **opts):
+    job = dict(target="probe", paths=list(map(str, paths)), options=dict(view=view, **opts), **(checks or {}))
+    task = Worker(job, 180)
     dialog = QProgressDialog("正在本机读取文件…", "取消", 0, 100, parent)
     dialog.setWindowTitle("Forma")
     dialog.setWindowModality(Qt.ApplicationModal)
@@ -580,7 +582,7 @@ def probe(parent, paths, view="", *, on_error=None, **opts):
             )
             if ok and password:
                 opts["pw"] = password
-                return probe(parent, paths, view, on_error=on_error, **opts)
+                return probe(parent, paths, view, on_error=on_error, checks=checks, **opts)
         elif on_error:
             on_error(task.error)
         else:
@@ -614,22 +616,23 @@ def preview_csv(parent, series):
     dialog.deleteLater()
 
 
-def preview(parent, path, pw="", *, series=(), source_kind=None):
+def preview(parent, path, pw="", *, series=(), source=None):
     from .core import IMAGE
     from .textreader import text_kind
 
     # Imported documents have an inspected type even when their suffix is misleading.
-    kind = source_kind or Path(path).suffix.lower().lstrip(".")
+    kind = source["kind"] if source else Path(path).suffix.lower().lstrip(".")
     pdf_only = bool(series) or kind == "pdf"
     issues = []
     if kind == "zip":
         return open_folder(path)
-    if not series and kind == "csv" and not source_kind:
+    if not series and kind == "csv" and not source:
         return preview_csv(parent, [path])
-    if not series and not source_kind and text_kind(Path(path)):
+    if not series and not source and text_kind(Path(path)):
         return preview_text(parent, [path])
     data = probe(
         parent, [path], "preview", pw=pw, pdf_only=pdf_only, on_error=issues.append if pdf_only else None,
+        checks=source_checks([source]) if source else None,
         include_bookmarks=True, engine=getattr(parent.window(), "engine", "auto"),
     )
     if not data and not issues:

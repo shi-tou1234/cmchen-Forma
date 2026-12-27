@@ -32,6 +32,7 @@ from .core import MAX_WORKSPACE_PAGES, PDFOUT, destination, output_stem
 from .duplex import DuplexDialog
 from .motion import Check, Counter, transition
 from .pdfoptions import SplitOptions, bookmark_option, searchable_option
+from .sources import source_checks
 from .widgets import (
     Location,
     Panes,
@@ -926,7 +927,7 @@ class PDFView(QWidget):
         task = Worker(
             dict(
                 paths=[str(self.paths[i])],
-                mtimes=[self.items[i]["mtime"]],
+                **source_checks([self.items[i]]),
                 target="probe",
                 options=dict(
                     view="page", page=j, source_count=self.items[i]["count"], pw=self.pw, rotation=r, changes=opts

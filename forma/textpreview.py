@@ -169,12 +169,12 @@ class TextPreview(PreviewDialog):
         super().load_error(message)
 
     def reload(self):
-        self.mtimes.pop(self.path, None)
+        self.versions.pop(self.path, None)
         self.change(self.files.currentIndex() if self.files else 0)
 
     def display(self, result):
         item = result["items"][0]
-        self.mtimes[self.path] = item["mtime"]
+        self.remember(item)
         self.navigation(item["part"], item["parts"])
         self.body.setPlainText(item["text"])
         self.body.verticalScrollBar().setValue(0)
