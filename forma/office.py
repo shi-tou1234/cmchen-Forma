@@ -67,16 +67,17 @@ def run_lo(src, target, work):
         ctypes.windll.kernel32.SetDllDirectoryW(None)
     res = subprocess.run(
         args,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
         cwd=work,
         env=env,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     result = dest / (src.stem + "." + target)
     require(
-        res.returncode == 0 and result.exists() and result.stat().st_size > 0,
-        "LibreOffice 无法转换此文件，请检查文档、格式或密码。" + res.stdout.decode(errors="replace")[-300:],
+        res.returncode == 0 and result.is_file() and result.stat().st_size > 0,
+        "LibreOffice 无法转换此文件，请检查文档、格式或密码。",
     )
     return result
 
