@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QApplication
 
 from forma.core import PDFOUT
 from forma.jobs import run
-from test_ui import app as app, saved_files, win as win
+from test_ui import app as app, saved_files, wait_for, win as win
 
 
 def document(folder, name, labels):
@@ -62,6 +62,24 @@ def test_extract_does_not_require_unselected_sources(win, app, tmp_path):
     (output,) = saved_files(win, app, view.save_btn)
     with fitz.open(output) as doc:
         assert [p.get_text().strip() for p in doc] == ["Second"]
+
+
+def test_thumbnail_limit_is_shared_by_all_files_including_existing_pages(tmp_path):
+    paths = [document(tmp_path, name, ["A", "B"]) for name in ("正面", "背面")]
+    with pytest.raises(ValueError, match="最多.*500 页"):
+        run(dict(paths=paths, target="probe", options={"view": "pdf", "remaining": 3}))
+    result = run(dict(paths=paths, target="probe", options={"view": "pdf", "remaining": 4}))
+    assert set(result["previews"]) == {"0-0", "0-1", "1-0", "1-1"}
+
+
+def test_overflowing_append_keeps_previous_workspace(win, app, tmp_path):
+    first = document(tmp_path, "已打开", ["A", "B", "C"])
+    extra = document(tmp_path, "追加", ["D"] * 498)
+    win.dispatch([str(first)], "pdf")
+    win.import_paths([str(extra)], "pdf")
+    wait_for(app, lambda: win.reader is None)
+    assert "还可添加 497 页" in win.notice_label.text()
+    assert win.pdf.pages.count() == 3 and not win.pdf.dirty()
 
 
 def test_move_blocks_keeps_focus_selection_and_marks(win, app, tmp_path):

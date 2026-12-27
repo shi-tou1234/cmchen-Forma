@@ -1620,11 +1620,14 @@ class Window(QMainWindow):
         if mode == "pdf" and not replace and page.pw:
             pw = page.pw
         files = paths[:1] if mode == "image" else paths
+        options = {"cover": not mode, "view": mode, "pw": pw}
+        if mode == "pdf":
+            options["remaining"] = page.remaining(replace)
         task = Worker(
             dict(
                 target="probe",
                 paths=list(map(str, files)),
-                options={"cover": not mode, "view": mode, "pw": pw},
+                options=options,
             ),
             180,
         )

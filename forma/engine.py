@@ -3,28 +3,59 @@
 import json
 import sys
 import zipfile
+from contextlib import ExitStack
 from pathlib import Path
 
-from .core import DOCS, IMAGE, MAX_OUTPUT, choices, detect, local, require, safe_name
+from .core import DOCS, IMAGE, MAX_OUTPUT, MAX_WORKSPACE_PAGES, choices, detect, local, require, safe_name
+
+
+def source_info(path, kind):
+    stat = path.stat()
+    return {"kind": kind, "path": str(path), "bytes": stat.st_size, "mtime": stat.st_mtime_ns}
+
+
+def pdf_thumbnails(paths, opts, work, progress):
+    from . import pdf
+
+    # Validate the entire batch before spending time or disk space rendering it.
+    remaining = min(MAX_WORKSPACE_PAGES, opts.get("remaining", MAX_WORKSPACE_PAGES))
+    rows, docs = [], []
+    total = 0
+    with ExitStack() as stack:
+        for path in paths:
+            require(detect(path) == "pdf", f"「{path.name}」不是 PDF。请到「文件转换」先转成 PDF。")
+            item = source_info(path, "pdf")
+            doc = pdf.opened(stack, path, opts.get("pw", ""))
+            total += len(doc)
+            require(
+                total <= remaining,
+                f"一次最多整理 {MAX_WORKSPACE_PAGES} 页，当前还可添加 {remaining} 页。请分批打开或使用转换页。",
+            )
+            item.update(count=len(doc), locked=bool((doc.metadata or {}).get("encryption")))
+            rows.append(item)
+            docs.append(doc)
+        done = 0
+        for i, doc in enumerate(docs):
+            for j, page in enumerate(doc):
+                width = min(155, max(1, int(205 * page.rect.width / page.rect.height)))
+                pdf.render(page, width=width).save(work / f"{i}-{j}.png")
+                done += 1
+                progress(95 * done // total)
+    return {"items": rows}
 
 
 def probe(paths, opts, work, progress):
-    from contextlib import ExitStack
-
     rows = []
     mode = opts.get("view", "")
+    if mode == "pdf":
+        return pdf_thumbnails(paths, opts, work, progress)
     if mode:
         from . import images, pdf
     for i, path in enumerate(paths):
         progress(int(i / len(paths) * 90))
         try:
             k = detect(path)
-            item = {
-                "kind": k,
-                "path": str(path),
-                "bytes": path.stat().st_size,
-                "mtime": path.stat().st_mtime_ns,
-            }
+            item = source_info(path, k)
             if not mode and k == "pdf":
                 import pymupdf
 
@@ -101,30 +132,24 @@ def probe(paths, opts, work, progress):
                         im.width * im.height <= 24_000_000, "编辑画布上限 2400 万像素，先用转换页缩小图片"
                     )
                 im.save(work / "image.png", compress_level=1)
-            elif mode in ("pdf", "preview", "page") and k == "pdf":
+            elif mode in ("preview", "page") and k == "pdf":
                 with ExitStack() as stack:
                     d = pdf.opened(stack, path, opts.get("pw", ""))
                     item["count"] = len(d)
                     item["locked"] = bool((d.metadata or {}).get("encryption"))
-                    if mode == "pdf":
-                        require(len(d) <= 500, "缩略图工作台最多载入 500 页，更多页请使用转换页")
-                        for j, page in enumerate(d):
-                            if j % 5 == 0:
-                                progress(int(95 * (i + j / len(d)) / len(paths)))
-                            pdf.render(
-                                page, width=min(155, max(1, int(205 * page.rect.width / page.rect.height)))
-                            ).save(work / f"{i}-{j}.png")
-                    else:
-                        page = d[opts.get("page", 0)]
-                        if mode == "page":
-                            changes = opts.get("changes", {})
-                            pdf.apply_page(
-                                page, opts.get("rotation", 0), changes, pdf.load_stamp(changes),
-                                searchable=changes.get("searchable", False),
-                            )
-                        pdf.render(
-                            page, width=min(1100, max(1, int(1600 * page.rect.width / page.rect.height)))
-                        ).save(work / "image.png")
+                    page = d[opts.get("page", 0)]
+                    if mode == "page":
+                        changes = opts.get("changes", {})
+                        pdf.apply_page(
+                            page,
+                            opts.get("rotation", 0),
+                            changes,
+                            pdf.load_stamp(changes),
+                            searchable=changes.get("searchable", False),
+                        )
+                    pdf.render(
+                        page, width=min(1100, max(1, int(1600 * page.rect.width / page.rect.height)))
+                    ).save(work / "image.png")
             elif mode == "preview" and k in ("txt", "csv", "md", "html"):
                 from .core import read_text
 
@@ -146,8 +171,6 @@ def probe(paths, opts, work, progress):
                 else:
                     item["text"] = "缺少版式预览引擎，请在设置中查看本机组件。"
             elif mode:
-                if mode == "pdf":
-                    raise ValueError(f"「{path.name}」不是 PDF。请到「文件转换」先转成 PDF。")
                 if mode == "image":
                     raise ValueError(f"「{path.name}」不是图片。请到「文件转换」选择保存格式。")
                 raise ValueError("暂时无法预览这个文件，请打开所在文件夹查看。")

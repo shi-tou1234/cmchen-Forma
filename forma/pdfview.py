@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .core import PDFOUT, destination, output_stem
+from .core import MAX_WORKSPACE_PAGES, PDFOUT, destination, output_stem
 from .duplex import DuplexDialog
 from .motion import Check, Counter, transition
 from .pdfoptions import SplitOptions, searchable_option
@@ -473,6 +473,9 @@ class PDFView(QWidget):
             self.sign.setText("重新签名" if self.ink else "手写签名")
             self.changed()
 
+    def remaining(self, replace):
+        return MAX_WORKSPACE_PAGES if replace else MAX_WORKSPACE_PAGES - self.pages.count()
+
     def open(self, paths, replace=False, pw="", data=None):
         if (
             replace
@@ -483,14 +486,14 @@ class PDFView(QWidget):
         if self.paths and not replace:
             pw = self.pw
         if data is None:
-            data = probe(self, paths, "pdf", pw=pw)
+            data = probe(self, paths, "pdf", pw=pw, remaining=self.remaining(replace))
         if not data:
             return
         if not replace and self.paths and self.pw and data["pw"] != self.pw:
             return warn(self, "合并的文件使用不同密码，请分别另存后再合并。")
         fresh = replace or not self.paths
-        if (0 if fresh else self.pages.count()) + sum(row["count"] for row in data["items"]) > 500:
-            return warn(self, "一次最多整理 500 页，请分批打开。")
+        if sum(row["count"] for row in data["items"]) > self.remaining(fresh):
+            return warn(self, f"一次最多整理 {MAX_WORKSPACE_PAGES} 页，请分批打开。")
         if fresh:
             transition(self, -6)
             self.work.select(1)
