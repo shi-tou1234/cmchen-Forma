@@ -18,7 +18,6 @@ from .core import (
     PDFOUT,
     choices,
     detect,
-    is_project,
     local,
     require,
     reserve_name,
@@ -120,17 +119,6 @@ def text_preview(paths, opts, mtimes):
 def probe(paths, opts, work, progress):
     rows = []
     mode = opts.get("view", "")
-    if mode == "image" and any(map(is_project, paths)):
-        from .project import unpack
-
-        require(len(paths) == 1, "请单独打开一份图层工程。")
-        path = paths[0]
-        require(path.is_file(), "图层工程已移动或不存在。")
-        item = source_info(path, "forma")
-        info = unpack(path, work / "layers.rgba", progress)
-        require(source_info(path, "forma") == item, "图层工程已变更，请重新打开。")
-        item.update(project=info, dims=[info["width"], info["height"]])
-        return {"items": [item]}
     if mode == "pdf":
         return pdf_thumbnails(paths, opts, work, progress)
     cover = not mode and opts.get("cover") and len(paths) == 1
@@ -143,8 +131,19 @@ def probe(paths, opts, work, progress):
             if opts.get("pdf_only"):
                 require(k == "pdf", "此文件已不是 PDF，请检查所在目录。")
             if opts.get("image_only"):
+                require(k != "forma", "请单独打开图层工程。要叠加图片，可先把工程保存为 PNG。")
                 require(k in IMAGE, "此文件已不是图片，请检查所在目录。")
+            if opts.get("project_only"):
+                require(k == "forma", "此文件已不是图层工程，请检查所在目录。")
             item = source_info(path, k)
+            if k == "forma":
+                from .project import unpack
+
+                require(mode == "image" and len(paths) == 1, "请在「编辑图片」中单独打开 Forma 图层工程。")
+                info = unpack(path, work / "layers.rgba", progress)
+                require(source_info(path, k) == item, "图层工程已变更，请重新打开。")
+                item.update(project=info, dims=[info["width"], info["height"]])
+                return {"items": [item]}
             if not mode and k == "xlsx":
                 from .sheets import worksheet_info
 
@@ -283,7 +282,7 @@ def execute(job, work, progress=lambda n: None):
     if target == "probe":
         if o.get("text_only") or o.get("csv_only"):
             return text_preview(paths, o, job.get("mtimes"))
-        for flag, name in (("pdf_only", "PDF"), ("image_only", "图片")):
+        for flag, name in (("pdf_only", "PDF"), ("image_only", "图片"), ("project_only", "图层工程")):
             if o.get(flag):
                 require(all(p.is_file() for p in paths), f"{name} 已移动或不存在，请检查所在目录。")
     if job.get("mtimes"):

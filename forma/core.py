@@ -98,7 +98,8 @@ def label(k):
     return LABEL.get(k, k.upper())
 
 
-def is_project(path):
+def has_project_suffix(path):
+    """Route UI actions only. The worker identifies the container independently."""
     return Path(path).suffix.lower() == ".forma"
 
 
@@ -308,10 +309,16 @@ def decode_text(data, *, partial=False):
 
 
 def inspect_zip(p):
+    from .project import MANIFEST, inspect_archive
+
     with zipfile.ZipFile(p) as z:
         names = set()
         total = 0
         require(len(z.filelist) <= 10000, "文档含过多压缩项")
+        members = z.namelist()
+        if MANIFEST in members and "layers/00.rgba" in members:
+            inspect_archive(z)
+            return "forma"
         for info in z.infolist():
             s = info.filename.replace("\\", "/").lower()
             total += info.file_size
@@ -403,7 +410,6 @@ def binary_kind(p):
     if b.startswith(b"%PDF-"):
         return "pdf"
     if b.startswith(b"PK\x03\x04"):
-        require(not is_project(p), "请在「编辑图片」中单独打开 Forma 图层工程。")
         return inspect_zip(p)
     if b.startswith(olefile.MAGIC):
         with olefile.OleFileIO(str(p)) as db:
@@ -482,6 +488,7 @@ def detect(p):
     if re.search(r"<svg(?:\s|>)", s[:4096], re.I):
         require(ET.fromstring(s).tag.split("}")[-1] == "svg", "SVG 结构不正确")
         return "svg"
+    require(ext != "forma", "图层工程损坏或内容不完整。")
     if re.search(r"^\s*(?:<!doctype html|<html\b|<head\b|<body\b|<p\b|<h[1-6]\b|<table\b)", s, re.I):
         return "html"
     if ext in ("md", "markdown") or re.search(r"^#{1,6} ", s, re.M):

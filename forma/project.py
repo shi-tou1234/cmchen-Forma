@@ -111,41 +111,42 @@ def pack(snapshot, info, dest, progress):
         require(not source.read(1), INVALID)
 
 
+def inspect_archive(z):
+    """Validate the complete member list before treating a ZIP as an editor project."""
+    files = z.infolist()
+    require(2 <= len(files) <= 41, INVALID)
+    require(
+        all(
+            f.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) and not f.flag_bits & 1
+            for f in files
+        ),
+        INVALID,
+    )
+    require(MANIFEST in z.namelist() and z.getinfo(MANIFEST).file_size <= MAX_MANIFEST, INVALID)
+    try:
+        info = json.loads(z.read(MANIFEST).decode("utf-8"))
+    except (zipfile.BadZipFile, zlib.error, ValueError, EOFError, RecursionError, RuntimeError) as exc:
+        raise ValueError(INVALID) from exc
+    size = validate(info)
+    names = members(info)
+    require(sorted(f.orig_filename for f in files) == sorted([MANIFEST, *names]), INVALID)
+    require(all(z.getinfo(name).file_size == size for name in names), INVALID)
+    return info, size, names
+
+
 def unpack(path, dest, progress):
     """Never use an archive member name as a filesystem path."""
     require(path.is_file() and 0 < path.stat().st_size <= MAX_SIZE, "图层工程不存在、为空或超过 512 MiB。")
     try:
         with zipfile.ZipFile(path) as z:
-            files = z.infolist()
-            require(2 <= len(files) <= 41, INVALID)
-            require(
-                all(
-                    f.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) and not f.flag_bits & 1
-                    for f in files
-                ),
-                INVALID,
-            )
-            require(z.getinfo(MANIFEST).file_size <= MAX_MANIFEST, INVALID)
-            info = json.loads(z.read(MANIFEST).decode("utf-8"))
-            size = validate(info)
-            names = members(info)
-            require(sorted(f.orig_filename for f in files) == sorted([MANIFEST, *names]), INVALID)
-            require(all(z.getinfo(name).file_size == size for name in names), INVALID)
+            info, size, names = inspect_archive(z)
             with dest.open("xb") as raw:
                 for i, name in enumerate(names, 1):
                     with z.open(name) as plane:
                         copy_plane(plane, raw, size)
                     progress(95 * i // len(names))
             return info
-    except (
-        zipfile.BadZipFile,
-        zlib.error,
-        KeyError,
-        UnicodeError,
-        json.JSONDecodeError,
-        RecursionError,
-        EOFError,
-    ) as exc:
+    except (zipfile.BadZipFile, zlib.error, KeyError, UnicodeError, EOFError) as exc:
         raise ValueError(INVALID) from exc
 
 

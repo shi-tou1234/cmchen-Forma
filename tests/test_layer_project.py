@@ -127,6 +127,43 @@ def test_project_cancel_change_and_short_snapshot_never_publish(tmp_path):
     assert list(tmp_path.iterdir()) == [raw]
 
 
+def test_project_detection_uses_container_and_respects_intended_use(tmp_path):
+    from forma.core import detect
+
+    path = tmp_path / "改名后的工程.dat"
+    make_archive(path, manifest())
+    assert detect(path) == "forma"
+    decoded = run(dict(paths=[path], target="probe", options={"view": "image"}))
+    assert decoded["items"][0]["project"] == manifest() and len(decoded["layers"]) == 3
+    with pytest.raises(ValueError, match="单独"):
+        run(dict(paths=[path, path], target="probe", options={"view": "image"}))
+    with pytest.raises(ValueError, match="图片"):
+        run(dict(paths=[path], target="probe", options={"view": "image", "image_only": True}))
+    assert "编辑图片" in run(dict(paths=[path], target="probe", options={}))["items"][0]["error"]
+
+
+def test_image_with_project_suffix_works_but_cannot_replace_a_history_project(tmp_path):
+    from PIL import Image
+
+    path = tmp_path / "相片.forma"
+    Image.new("RGB", (10, 14), "blue").save(path, format="PNG")
+    decoded = run(dict(paths=[path], target="probe", options={"view": "image"}))
+    assert decoded["items"][0]["kind"] == "png" and "image" in decoded["previews"]
+    with pytest.raises(ValueError, match="不是图层工程"):
+        run(dict(paths=[path], target="probe", options={"view": "image", "project_only": True}))
+
+
+def test_invalid_project_cannot_mask_another_document_package(tmp_path):
+    from forma.core import detect
+
+    path = tmp_path / "混合.xlsx"
+    make_archive(path, manifest())
+    with zipfile.ZipFile(path, "a") as z:
+        z.writestr("xl/workbook.xml", "<workbook/>")
+    with pytest.raises(ValueError, match="图层工程"):
+        detect(path)
+
+
 def test_bad_project_reports_which_editor_can_open_it(tmp_path):
     path = tmp_path / "测试.forma"
     make_archive(path, manifest())

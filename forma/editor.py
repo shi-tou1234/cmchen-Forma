@@ -34,7 +34,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .core import is_project
 from .images import edit
 from .motion import Check, Counter, transition
 from .project import CANVAS_LIMIT, canvas_fits
@@ -437,10 +436,12 @@ class Editor(QWidget):
         return bool(self.layers and self.saved != self.state())
 
     def open(self, paths, result=None):
-        if self.dirty() and not self.host.confirm("当前图片还没保存，放弃更改并打开另一张吗？"):
-            return
         r = result or probe(self, [paths[0]], "image")
         if not r:
+            return
+        if len(paths) > 1 and r["items"][0].get("project"):
+            return self.host.message("请单独打开一份图层工程。")
+        if self.dirty() and not self.host.confirm("当前图片还没保存，放弃更改并打开另一张吗？"):
             return
         transition(self, -6)
         self.work.select(1)
@@ -610,10 +611,8 @@ class Editor(QWidget):
 
     def overlay(self, paths=None):
         paths = paths or self.host.files("overlay")
-        if any(map(is_project, paths)):
-            return self.host.message("请单独打开图层工程。要叠加合成图，可先保存为 PNG。")
         for path in paths:
-            d = probe(self, [path], "image")
+            d = probe(self, [path], "image", image_only=True, on_error=self.host.message)
             if not d:
                 continue
             im = Image.open(BytesIO(d["previews"]["image"])).convert("RGBA")

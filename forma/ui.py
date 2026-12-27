@@ -50,7 +50,7 @@ from .core import (
     TESS,
     choices,
     destination,
-    is_project,
+    has_project_suffix,
     label,
     local,
     office,
@@ -1251,7 +1251,7 @@ class Tasks(QWidget):
         self.undo_btn.setVisible(bool(self.undo_rows))
         count = sum(len(r["paths"]) for r in good)
         self.zipbtn.setText(f"打包 {count} 项" if self.width() < 500 else f"打包 {count} 个文件为 ZIP")
-        project = count == 1 and is_project(good[0]["paths"][0])
+        project = count == 1 and has_project_suffix(good[0]["paths"][0])
         self.previewbtn.setText("继续编辑" if project else "预览")
         self.previewbtn.setEnabled(len(good) == 1 and not good[0]["paths"][0].lower().endswith(".zip"))
         self.folderbtn.setEnabled(len(good) == 1)
@@ -1418,10 +1418,10 @@ class Tasks(QWidget):
             if not ok:
                 return
             path = next(p for p in paths if Path(p).name == name)
+        if has_project_suffix(path):
+            return self.host.import_paths([path], "image", project_only=True)
         if not Path(path).exists() and Path(path).suffix.lower() != ".pdf":
             return warn(self, "文件已移动或不存在")
-        if is_project(path):
-            return self.host.import_paths([path], "image")
         preview(self, path, r.get("job", {}).get("options", {}).get("newpw", ""), series=series)
 
     def folder(self):
@@ -1789,7 +1789,7 @@ class Window(QMainWindow):
         w.original_title = title
         return w
 
-    def read_files(self, page, paths, action=None, replace=False, pw=""):
+    def read_files(self, page, paths, action=None, replace=False, pw="", *, project_only=False):
         if self.reader:
             self.message("正在读取上一批文件。", "取消读取", self.reader.stop.set, timeout=0)
             return
@@ -1798,6 +1798,8 @@ class Window(QMainWindow):
             pw = page.pw
         files = paths[:1] if mode == "image" else paths
         options = {"cover": not mode, "view": mode, "pw": pw}
+        if project_only:
+            options["project_only"] = True
         if mode == "pdf":
             options["remaining"] = page.remaining(replace)
         task = Worker(
@@ -2040,7 +2042,7 @@ class Window(QMainWindow):
             self.import_paths(paths, mode, replace)
 
     def import_page(self, paths, mode):
-        if any(map(is_project, paths)):
+        if any(map(has_project_suffix, paths)):
             if len(paths) != 1:
                 self.message("请单独打开一份图层工程。")
                 return None
@@ -2048,9 +2050,9 @@ class Window(QMainWindow):
         self.goto(["convert", "image", "pdf", "doc"].index(mode))
         return self.stack.currentWidget()
 
-    def import_paths(self, paths, mode, replace=False, pw=""):
+    def import_paths(self, paths, mode, replace=False, pw="", *, project_only=False):
         if page := self.import_page(paths, mode):
-            self.read_files(page, paths, replace=replace, pw=pw)
+            self.read_files(page, paths, replace=replace, pw=pw, project_only=project_only)
 
     def dispatch(self, paths, mode, replace=False):
         page = self.import_page(paths, mode)
