@@ -3,6 +3,7 @@
 import pymupdf as fitz
 
 from .core import MAX_PAGES
+from .errors import FormaError
 
 OUTLINE_ERRORS = (ValueError, RuntimeError, IndexError, TypeError, fitz.mupdf.FzErrorBase)
 
@@ -97,13 +98,13 @@ class Bookmarks:
                 try:
                     self.outlines[source] = Outline(self.inputs[source].get_toc())
                 except OUTLINE_ERRORS as exc:
-                    raise ValueError("无法读取书签，请关闭「保留 PDF 书签」后重试。") from exc
+                    raise FormaError("无法读取书签，请关闭「保留 PDF 书签」后重试。") from exc
             result.extend(self.outlines[source].remap(mapping))
         if result:
             try:
                 doc.set_toc(result)
             except OUTLINE_ERRORS as exc:
-                raise ValueError("无法写入书签，请关闭「保留 PDF 书签」后重试。") from exc
+                raise FormaError("无法写入书签，请关闭「保留 PDF 书签」后重试。") from exc
             self.count += len(result)
 
     def summary(self):

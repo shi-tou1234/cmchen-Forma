@@ -6,6 +6,7 @@ import zlib
 
 from .core import INVALID_PROJECT as INVALID
 from .core import MAX_SIZE, local, require
+from .errors import CANCELLED, FormaError
 
 MANIFEST = "project.json"
 MAX_MANIFEST = 128 * 1024
@@ -75,7 +76,7 @@ def prepare_snapshot(job, cancel):
             for im in planes:
                 for y in range(0, im.height, rows):
                     if cancel.is_set():
-                        raise InterruptedError("任务已取消")
+                        raise InterruptedError(CANCELLED)
                     strip = im.crop((0, y, im.width, min(y + rows, im.height)))
                     snapshot.write(strip.tobytes())
         job["mtimes"] = [path.stat().st_mtime_ns]
@@ -126,7 +127,7 @@ def inspect_archive(z):
     try:
         info = json.loads(z.read(MANIFEST).decode("utf-8"))
     except (zipfile.BadZipFile, zlib.error, ValueError, EOFError, RecursionError, RuntimeError) as exc:
-        raise ValueError(INVALID) from exc
+        raise FormaError(INVALID) from exc
     size = validate(info)
     names = members(info)
     require(sorted(f.orig_filename for f in files) == sorted([MANIFEST, *names]), INVALID)
@@ -147,7 +148,7 @@ def unpack(path, dest, progress):
                     progress(95 * i // len(names))
             return info
     except (zipfile.BadZipFile, zlib.error, KeyError, UnicodeError, EOFError) as exc:
-        raise ValueError(INVALID) from exc
+        raise FormaError(INVALID) from exc
 
 
 def read_planes(path, info, cancel):
@@ -161,6 +162,6 @@ def read_planes(path, info, cancel):
     with path.open("rb") as source:
         for _ in info["layers"]:
             if cancel.is_set():
-                raise InterruptedError("任务已取消")
+                raise InterruptedError(CANCELLED)
             layers.append(Image.frombytes("RGBA", dims, source.read(size)))
     return layers

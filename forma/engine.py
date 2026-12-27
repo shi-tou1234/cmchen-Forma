@@ -23,6 +23,7 @@ from .core import (
     reserve_name,
     safe_name,
 )
+from .errors import FormaError, error_text
 
 
 def source_info(path, kind):
@@ -111,7 +112,7 @@ def text_preview(paths, opts, mtimes):
             item.update(read_part(path, opts))
         current = path.stat()
     except FileNotFoundError as error:
-        raise ValueError(f"{label}文件已移动或不存在，请检查所在目录。") from error
+        raise FormaError(f"{label}文件已移动或不存在，请检查所在目录。") from error
     require(current.st_mtime_ns == item["mtime"] and current.st_size == item["bytes"], changed)
     return {"items": [item]}
 
@@ -144,7 +145,7 @@ def probe(paths, opts, work, progress):
                     info = unpack(path, work / "layers.rgba", progress)
                     current = source_info(path, k)
                 except FileNotFoundError as error:
-                    raise ValueError("图层工程已移动或不存在，请检查所在目录。") from error
+                    raise FormaError("图层工程已移动或不存在，请检查所在目录。") from error
                 require(current == item, "图层工程已变更，请重新打开。")
                 item.update(project=info, dims=[info["width"], info["height"]])
                 return {"items": [item]}
@@ -268,13 +269,13 @@ def probe(paths, opts, work, progress):
                     item["text"] = "缺少版式预览引擎，请在设置中查看本机组件。"
             elif mode:
                 if mode == "image":
-                    raise ValueError(f"「{path.name}」不是图片。请到「文件转换」选择保存格式。")
-                raise ValueError("暂时无法预览这个文件，请打开所在文件夹查看。")
+                    raise FormaError(f"「{path.name}」不是图片。请到「文件转换」选择保存格式。")
+                raise FormaError("暂时无法预览这个文件，请打开所在文件夹查看。")
             rows.append(item)
         except Exception as e:
             if mode:
                 raise
-            rows.append({"path": str(path), "error": str(e)})
+            rows.append({"path": str(path), "error": error_text(e)})
     return {"items": rows}
 
 
@@ -381,5 +382,5 @@ def main():
         job = json.loads(sys.stdin.buffer.readline())
         result = execute(job, work, progress)
     except Exception as e:
-        result = {"error": str(e) or type(e).__name__}
+        result = {"error": error_text(e)}
     (work / "result.json").write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
