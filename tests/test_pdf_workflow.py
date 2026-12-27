@@ -162,6 +162,29 @@ def test_three_digit_page_numbers_fit_and_stay_in_view_after_resize(win, app, tm
     assert pages.currentRow() == 100
 
 
+def test_keyboard_can_preview_without_changing_the_export_selection(win, app, tmp_path):
+    src = document(tmp_path, "键盘选页", ["First", "Second", "Third"])
+    win.set_motion(True)
+    win.dispatch([str(src)], "pdf")
+    win.activateWindow()
+    view = win.pdf
+    pages = view.pages
+    view.only.setChecked(True)
+    pages.setFocus(Qt.TabFocusReason)
+    app.processEvents()
+    rect = pages.visualItemRect(pages.item(1))
+    before = pages.viewport().grab(rect).toImage()
+    QTest.keyClick(pages, Qt.Key_Down, Qt.ControlModifier)
+    app.processEvents()
+    assert view.pageinfo.text() == "第 2 页" and view.selection_refs() == {(0, 0)}
+    assert pages.viewport().grab(rect).toImage() != before
+    QTest.keyClick(pages, Qt.Key_Space, Qt.ControlModifier)
+    assert view.selection_refs() == {(0, 0), (0, 1)}
+    assert pages.accessibleName() and view.page_range.accessibleName()
+    assert view.target.accessibleName() and view.protect.accessibleName()
+    assert view.name.accessibleName() and view.folder.accessibleName()
+
+
 def test_compact_selection_count_and_action_follow_the_live_selection(win, app, tmp_path):
     win.resize(360, 600)
     win.set_motion(True)
