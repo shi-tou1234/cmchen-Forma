@@ -674,7 +674,9 @@ class Convert(QWidget):
             )
             if expected != k and k != "raw":
                 info = "实际为 " + k.upper()
-            fill(self.table, i, [p.name, info, size(item["bytes"])], [str(p), k.upper(), size(item["bytes"])])
+            summary = f"{len(item['worksheets'])} 张表" if item.get("worksheets") and expected == k else info
+            tip = info if summary != info else k.upper()
+            fill(self.table, i, [p.name, summary, size(item["bytes"])], [str(p), tip, size(item["bytes"])])
             key, color = (
                 ("image", "#259177")
                 if k in IMAGE
