@@ -114,6 +114,43 @@ def test_new_notice_and_navigation_retire_expanded_reasons(win, app, monkeypatch
     assert actions == [True] and win.notice.isHidden()
 
 
+def test_invalid_save_and_missing_result_warn_in_place(win, app, monkeypatch):
+    monkeypatch.setattr(ui.QMessageBox, "exec", lambda *_: pytest.fail("unexpected modal warning"))
+    win.nav[0].setFocus()
+    win.enqueue([{"name": "保留?.png"}])
+    app.processEvents()
+    assert not win.tasks.rows and win.nav[0].hasFocus()
+    assert win.notice.isVisible() and "有效的文件名" in win.notice_label.text()
+    win.goto(4)
+    win.tasks.pack()
+    assert win.notice_label.text() == "结果文件已不存在"
+    assert win.stack.currentWidget() == win.tasks
+
+
+def test_page_and_layer_warnings_keep_the_current_document(win, app, tmp_path, monkeypatch):
+    monkeypatch.setattr(ui.QMessageBox, "exec", lambda *_: pytest.fail("unexpected modal warning"))
+    win.import_paths([sample_pdf(tmp_path)], "pdf")
+    wait_for(app, lambda: win.reader is None and not win.pdf.loading)
+    pages = win.pdf.pages
+    pages.selectAll()
+    count = pages.count()
+    win.pdf.delete()
+    assert pages.count() == count == len(pages.selectedItems())
+    assert "至少保留一页" in win.notice_label.text()
+    path = tmp_path / "图层.png"
+    Image.new("RGB", (20, 20), "white").save(path)
+    win.import_paths([str(path)], "image")
+    wait_for(app, lambda: win.reader is None)
+    editor = win.editor
+    editor.set_tool("brush")
+    editor.list.item(0).setCheckState(Qt.Unchecked)
+    assert not editor.layers[0].visible
+    original = editor.state()
+    editor.perform((2, 2), (5, 5), [(2, 2)])
+    assert win.notice_label.text() == "请先勾选当前图层"
+    assert editor.state() == original and win.stack.currentWidget() == editor
+
+
 def observe_results(monkeypatch, view):
     class Result(dict):
         pass

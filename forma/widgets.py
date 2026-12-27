@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPlainTextEdit,
     QProgressDialog,
     QScrollArea,
@@ -467,10 +466,8 @@ def symbol(key, fg="#247e69", bg="#e4f4ed", size=40):
 
 
 def warn(parent, text):
-    dialog = QMessageBox(QMessageBox.Warning, "Forma", "", QMessageBox.Ok, parent)
-    dialog.setTextFormat(Qt.PlainText)
-    dialog.setText(str(text)[:1500])
-    dialog.exec()
+    reason = str(text)
+    parent.window().message(reason.partition("\n")[0], details=reason)
 
 
 def open_folder(path):
