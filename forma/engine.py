@@ -33,7 +33,7 @@ def source_info(path, kind):
 
 def pdf_thumbnails(paths, opts, work, progress):
     from . import images, pdf
-    from .pdfbookmarks import has_bookmarks
+    from .pdfbookmarks import chapter_pages, has_bookmarks
 
     # Validate the entire batch before spending time or disk space rendering it.
     remaining = min(MAX_WORKSPACE_PAGES, opts.get("remaining", MAX_WORKSPACE_PAGES))
@@ -62,6 +62,8 @@ def pdf_thumbnails(paths, opts, work, progress):
         done = 0
         reader = images.PageReader(stack)
         for i, doc in enumerate(docs):
+            if rows[i].get("has_bookmarks"):
+                rows[i]["chapter_pages"] = chapter_pages(doc)
             for j in range(rows[i]["count"]):
                 if doc is None:
                     # Decode only one image page at a time, without building a PDF.
@@ -91,6 +93,30 @@ def save_cover(work, path, kind, doc=None):
         image.save(work / "cover.png", compress_level=1)
 
 
+def text_preview(paths, opts, mtimes):
+    csv_input = opts.get("csv_only")
+    label = "CSV" if csv_input else "文本"
+    require(opts.get("view") == "preview" and len(paths) == 1, f"每次预览一份{label}。")
+    path = paths[0]
+    changed = f"{label}已变更，请重新读取。"
+    try:
+        item = source_info(path, "csv" if csv_input else "txt")
+        require(not mtimes or mtimes == [item["mtime"]], changed)
+        if csv_input:
+            from .sheets import read_csv_result
+
+            item.update(read_csv_result(path, opts.get("delimiter")))
+        else:
+            from .textreader import read_part
+
+            item.update(read_part(path, opts))
+        current = path.stat()
+    except FileNotFoundError as error:
+        raise ValueError(f"{label}文件已移动或不存在，请检查所在目录。") from error
+    require(current.st_mtime_ns == item["mtime"] and current.st_size == item["bytes"], changed)
+    return {"items": [item]}
+
+
 def probe(paths, opts, work, progress):
     rows = []
     mode = opts.get("view", "")
@@ -108,7 +134,7 @@ def probe(paths, opts, work, progress):
     if mode == "pdf":
         return pdf_thumbnails(paths, opts, work, progress)
     cover = not mode and opts.get("cover") and len(paths) == 1
-    if mode and mode != "sheet":
+    if mode and mode not in ("sheet", "slide"):
         from . import images, pdf
     for i, path in enumerate(paths):
         progress(int(i / len(paths) * 90))
@@ -159,6 +185,12 @@ def probe(paths, opts, work, progress):
 
                 require(k == "xlsx", "工作表预览只支持 XLSX 文件。")
                 item["sample"] = preview_sheet(path, opts.get("sheet", 1))
+            elif mode == "slide":
+                from .slides import SlideText
+
+                require(k == "pptx", "提取文字预览只支持 PPTX 文件。")
+                deck = SlideText(path, opts.get("format", "txt"), opts)
+                item["sample"] = deck.sample(opts.get("number", 1))
             elif mode == "compare" and k in IMAGE:
                 fmt = opts["format"]
                 require(fmt in ("jpg", "webp", "avif", "heic", "heif"), "此格式不支持压缩对比")
@@ -177,12 +209,11 @@ def probe(paths, opts, work, progress):
                 after.thumbnail((1360, 960))
                 after.save(work / "after.png", compress_level=1)
             elif mode in ("image", "preview") and k in IMAGE:
-                im = images.load(path, k, details=item)
-                item["dims"] = list(im.size)
                 if mode == "preview":
-                    im.thumbnail((1300, 1000))
-                    im.info.pop("exif", None)
+                    im = images.preview(path, k, item)
                 else:
+                    im = images.load(path, k, details=item)
+                    item["dims"] = list(im.size)
                     item["meta"] = images.metadata(im)
                     require(
                         im.width * im.height <= 24_000_000, "编辑画布上限 2400 万像素，先用转换页缩小图片"
@@ -214,7 +245,7 @@ def probe(paths, opts, work, progress):
             elif mode == "preview" and k in ("txt", "csv", "md", "html"):
                 from .core import read_text
 
-                item["text"] = read_text(path)[:30000]
+                item["text"] = read_text(path)[:30_000]
             elif mode == "preview" and k in DOCS:
                 from .core import renderer
 
@@ -249,8 +280,12 @@ def execute(job, work, progress=lambda n: None):
     require(0 < len(job["paths"]) <= limit, f"每次处理 1 到 {limit} 个文件")
     paths = [local(p) for p in job["paths"]]
     o = job.get("options", {})
-    if target == "probe" and o.get("image_only"):
-        require(all(p.is_file() for p in paths), "图片已移动或不存在，请检查所在目录。")
+    if target == "probe":
+        if o.get("text_only") or o.get("csv_only"):
+            return text_preview(paths, o, job.get("mtimes"))
+        for flag, name in (("pdf_only", "PDF"), ("image_only", "图片")):
+            if o.get(flag):
+                require(all(p.is_file() for p in paths), f"{name} 已移动或不存在，请检查所在目录。")
     if job.get("mtimes"):
         require([p.stat().st_mtime_ns for p in paths] == job["mtimes"], "源文件已变更，请重新导入")
     if target == "probe":

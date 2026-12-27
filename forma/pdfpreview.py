@@ -5,26 +5,28 @@ from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtGui import QColor, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QBoxLayout,
     QComboBox,
     QLineEdit,
     QPlainTextEdit,
+    QSizePolicy,
     QSplitter,
     QTextEdit,
+    QWidget,
 )
 
 from .resultpreview import ResultPreview
-from .widgets import box, btn, combo, focus_input, lbl, open_folder, row, spin
+from .widgets import box, btn, combo, focus_input, lbl, open_folder, preview_zoom, row, spin
 
 
 class PDFPreview(ResultPreview):
-    def __init__(self, parent, data, *, series=()):
+    def __init__(self, parent, path, pw, *, series=()):
         super().__init__(parent, series)
-        item = data["items"][0]
-        self.path = item["path"]
-        self.pw = data["pw"]
+        self.path = path
+        self.pw = pw
+        self.file_pw = ""
         self.term = ""
         self.matches = []
         self.setWindowTitle("结果预览  ·  " + Path(self.path).name)
@@ -52,6 +54,8 @@ class PDFPreview(ResultPreview):
         self.bookmark_label = lbl("书签", "muted")
         self.bookmark_label.setBuddy(self.bookmarks)
         self.bookmark_bar = row(self.bookmark_label, self.bookmarks)
+        # Let resizeEvent stack the rows before the wide layout clamps the width.
+        self.bookmark_bar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.bookmark_bar.layout().setStretch(1, 1)
         self.set_bookmarks([])
         QShortcut(QKeySequence("Ctrl+B"), self.bookmarks, activated=self.bookmarks.setFocus)
@@ -67,18 +71,20 @@ class PDFPreview(ResultPreview):
         self.text_btn = btn("查看文字", self.toggle_text, "link")
         self.text_btn.setCheckable(True)
         self.text_btn.setToolTip("对照本页画面核对文字，可选中复制。识别结果可能有误。")
+        self.search_bar = row(self.query, self.find_btn, self.text_btn)
         self.tools = box()
         self.tools.addWidget(self.bookmark_bar, 2)
-        self.tools.addWidget(row(self.query, self.find_btn, self.text_btn), 3)
+        self.tools.addWidget(self.search_bar, 3)
         layout.addLayout(self.tools)
-        self.page = spin(1, item["count"], "", 1)
+        self.page = spin(1, 1, "", 1)
         self.page.setAccessibleName("预览页码")
         self.page.setToolTip("Ctrl + G 输入页码，按回车跳转")
         self.page.setMinimumWidth(76)
         self.previous = btn("上一页", self.page.stepDown)
         self.next = btn("下一页", self.page.stepUp)
         self.total = lbl("")
-        layout.addWidget(row(self.previous, None, self.page, self.total, None, self.next))
+        self.page_bar = row(self.previous, None, self.page, self.total, None, self.next)
+        layout.addWidget(self.page_bar)
         self.transcript = QPlainTextEdit()
         self.transcript.setReadOnly(True)
         self.transcript.setAccessibleName("本页文字，可选中复制")
@@ -91,20 +97,36 @@ class PDFPreview(ResultPreview):
         self.text_limit = lbl("本页文字只显示前 3 万字符。", "muted", True)
         self.text_limit.hide()
         layout.addWidget(self.text_limit)
+        self.feedback = QWidget()
+        feedback = box(self.feedback)
+        feedback.addStretch()
+        self.problem = lbl("", "h2", True)
+        self.problem.setAlignment(Qt.AlignCenter)
+        feedback.addWidget(self.problem)
         self.status = lbl("", "muted", True)
         self.previous_match = btn("上一匹配页", lambda: self.jump(-1), "link")
         self.next_match = btn("下一匹配页", lambda: self.jump(1), "link")
-        layout.addWidget(row(self.status, None, self.previous_match, self.next_match, g=4))
-        self.fit = btn("适应", lambda: self.sheet.scale(0))
-        layout.addWidget(
-            row(
-                btn("−", lambda: self.sheet.scale(0.8)),
-                self.fit,
-                btn("＋", lambda: self.sheet.scale(1.25)),
-                None,
-                btn("打开所在目录", lambda: open_folder(self.path), "link"),
-            )
-        )
+        search = row(self.status, self.previous_match, self.next_match, g=4)
+        search.layout().setStretch(0, 1)
+        feedback.addWidget(search)
+        self.password = QLineEdit()
+        self.password.setEchoMode(QLineEdit.Password)
+        self.password.setAccessibleName("此 PDF 的打开密码")
+        self.password.setPlaceholderText("输入打开密码")
+        self.password.setMinimumWidth(224)
+        feedback.addWidget(self.password, 0, Qt.AlignCenter)
+        self.retry = btn("重新读取", self.reload, "primary")
+        self.retry.setMinimumWidth(122)
+        self.password.textChanged.connect(lambda text: self.retry.setEnabled(bool(text)))
+        self.password.returnPressed.connect(self.retry.click)
+        self.retry.setToolTip("F5 读取原路径当前的 PDF")
+        feedback.addWidget(self.retry, 0, Qt.AlignCenter)
+        feedback.addStretch()
+        layout.addWidget(self.feedback)
+        QShortcut(QKeySequence("F5"), self.retry, activated=self.retry.click)
+        self.zoom, self.fit = preview_zoom(self.sheet, "页面")
+        folder = btn("打开所在目录", lambda: open_folder(self.path), "link")
+        layout.addWidget(row(self.zoom, None, folder))
         for key, fn in [
             ("Ctrl+F", lambda: focus_input(self.query)),
             ("F3", lambda: self.jump(1)),
@@ -113,7 +135,7 @@ class PDFPreview(ResultPreview):
             QShortcut(QKeySequence(key), self, activated=fn)
         self.page.valueChanged.connect(self.request)
         self.setup_navigation(self.page)
-        self.display(data)
+        self.set_feedback(False)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -195,13 +217,36 @@ class PDFPreview(ResultPreview):
 
     def change_file(self, index):
         self.path = self.series[index]
+        self.file_pw = ""
         self.setWindowTitle("结果预览  ·  " + Path(self.path).name)
-        self.matches = None if self.term else []
+        self.open_file()
+
+    def reload(self):
+        # Only an explicit retry may accept replacement contents.
+        if not self.failed:
+            return
+        if not self.password.isHidden():
+            self.file_pw = self.password.text()
+        self.mtimes.pop(self.path, None)
+        self.open_file()
+
+    def reset_file(self):
+        self.clear_text()
+        self.sheet.hide()
+        self.sheet.page = QPixmap()
+        self.matches = []
         self.set_bookmarks([])
         self.need_bookmarks = True
         with QSignalBlocker(self.page):
             self.page.setMaximum(1)
             self.page.setEnabled(False)
+        self.total.clear()
+
+    def open_file(self):
+        self.reset_file()
+        self.set_feedback(False)
+        if self.term:
+            self.matches = None
         self.total.setText("/ … 页")
         self.request()
 
@@ -255,6 +300,9 @@ class PDFPreview(ResultPreview):
         self.previous_match.setVisible(can_jump)
 
     def request(self):
+        if self.failed:
+            return
+        self.zoom.setEnabled(False)
         self.navigation()
         if self.text_btn.isChecked():
             self.clear_text()
@@ -268,18 +316,50 @@ class PDFPreview(ResultPreview):
             include_bookmarks=self.need_bookmarks,
             include_text=self.text_btn.isChecked(),
             page=self.page.value() - 1,
-            pw=self.pw,
+            pw=self.file_pw or self.pw,
             query=self.term,
             find=self.matches is None,
         )
 
+    def set_feedback(self, failed, *, locked=False):
+        self.failed = failed
+        self.splitter.setVisible(not failed)
+        self.layout().setStretchFactor(self.feedback, int(failed))
+        self.problem.setVisible(failed)
+        self.password.clear()
+        self.password.setVisible(locked)
+        self.retry.setVisible(failed)
+        self.retry.setEnabled(not locked)
+        for bar in (self.search_bar, self.page_bar, self.zoom):
+            bar.setVisible(not failed)
+            bar.setEnabled(not failed)
+        self.find_btn.setEnabled(not failed and bool(self.query.text().strip()))
+        self.status.setAlignment(Qt.AlignCenter if failed else Qt.AlignLeft | Qt.AlignVCenter)
+
     def load_error(self, message):
+        self.file_pw = ""
+        self.reset_file()
+        locked = "PDF 需要正确的打开密码" in message
+        self.set_feedback(True, locked=locked)
+        if locked:
+            self.password.setFocus()
+        self.navigation()
+        title = f"第 {self.files.currentIndex() + 1} 份" if self.series else "这份 PDF"
+        self.problem.setText(title + "暂时无法预览")
+        if "已变更" in message:
+            message = "PDF 已变更。重新读取将显示原位置的新文件。"
+        elif "已移动或不存在" in message:
+            message = "PDF 已移动或不存在。移回原位置后可重新读取。"
+        elif locked:
+            message = "请输入正确的打开密码，按回车重试。"
         super().load_error(message)
-        self.set_bookmarks([])
-        self.need_bookmarks = True
-        self.transcript.setPlaceholderText("未读取到本页文字。")
 
     def display(self, result):
+        # If the first part was missing, keep the first working password for
+        # the series. A different password on a replacement stays local to it.
+        if self.series and self.file_pw and not self.pw:
+            self.pw, self.file_pw = self.file_pw, ""
+        self.zoom.setEnabled(True)
         info = result["items"][0]
         if "bookmarks" in info:
             self.set_bookmarks(info["bookmarks"], info.get("bookmarks_truncated", False))
@@ -306,6 +386,8 @@ class PDFPreview(ResultPreview):
 
     def done(self, result):
         self.pw = ""
+        self.file_pw = ""
+        self.password.clear()
         self.set_bookmarks([])
         self.clear_text()
         super().done(result)

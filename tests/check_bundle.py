@@ -75,6 +75,28 @@ def desktop(exe):
             proc.wait()
 
 
+def check_text(root):
+    path = root / "识别原文.md"
+    needle = "📝[B].核对"
+    text = "开头\n" + "甲" * 29_995 + needle + "\n" + needle.lower()
+    original = text.replace("\n", "\r\n").encode("utf-16")
+    path.write_bytes(original)
+
+    def preview(**options):
+        result = run(dict(paths=[path], target="probe", options=dict(view="preview", text_only=True, **options)))
+        assert not result["previews"]
+        return result["items"][0]
+
+    first = preview()
+    assert first["parts"] == 2 and first["text"] + preview(part=2)["text"] == text
+    hit = preview(query=needle)
+    assert hit["line"] == 2 and hit["text"].endswith(needle) and len(hit["text"]) == 30_000
+    next_hit = preview(query=needle, offset=hit["match"][1])
+    assert next_hit["part"] == 2 and next_hit["match"][0] == text.index(needle.lower())
+    assert path.read_bytes() == original
+    print("Text parts, CRLF, Unicode, cross-part search and next match OK", flush=True)
+
+
 def check_tiff(root):
     source = root / "双页扫描.tif"
     pages = [Image.new("1", (96, 144), fill) for fill in (0, 1)]
@@ -94,6 +116,38 @@ def check_tiff(root):
     with fitz.open(output) as doc:
         assert [page.get_pixmap().pixel(10, 10) for page in doc] == [(0, 0, 0), (255, 255, 255)]
     print("Group 4 TIFF thumbnails, PNG pages and PDF OK", flush=True)
+
+
+def check_slide_text(root):
+    deck = Presentation()
+    for i in range(1, 4):
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        if i == 2:
+            slide._element.set("show", "0")
+        nested = slide.shapes.add_group_shape().shapes.add_group_shape()
+        nested.shapes.add_textbox(0, 0, 4_000_000, 500_000).text = f"组合内文字{i}"
+        slide.notes_slide.notes_text_frame.text = f"演讲者提示{i}"
+    table = slide.shapes.add_table(2, 2, 0, 0, 5_000_000, 1_000_000).table
+    table.cell(0, 0).text = "编号"
+    table.cell(0, 1).text = "分组"
+    table.cell(1, 0).text = "0007"
+    table.cell(1, 1).text = "A|B"
+    source = root / "课堂讲义.pptx"
+    deck.save(source)
+    original = source.read_bytes()
+    job = dict(paths=[source], name="提取结果", folder=str(root))
+    plain = Path(run(dict(job, target="txt"))["paths"][0]).read_text(encoding="utf-8")
+    assert "组合内文字1" in plain and "0007\tA|B" in plain
+    assert "组合内文字2" not in plain and "演讲者提示" not in plain
+    opts = dict(speaker_notes=True)
+    md = Path(run(dict(job, target="md", options=opts))["paths"][0]).read_text(encoding="utf-8")
+    assert "演讲者提示1" in md and "演讲者提示2" not in md and r"| 0007 | A\|B |" in md
+    sample = dict(opts, view="slide", number=2, format="md")
+    page = run(dict(job, target="probe", options=sample))["items"][0]["sample"]
+    assert page["pages"] == [1, 3] and page["number"] == 3 and md.endswith(page["text"])
+    assert "演讲者提示3" in page["text"] and "组合内文字1" not in page["text"]
+    assert source.read_bytes() == original
+    print("PPTX groups, hidden pages, notes, Markdown table and slide preview OK", flush=True)
 
 
 def check_sheets(root):
@@ -122,8 +176,24 @@ def check_sheets(root):
         with Path(path).open(encoding="utf-8-sig", newline="") as stream:
             rows = list(csv.reader(stream))
         assert rows == [[f"{month:02}{row:03}", "复核,记录\n下一行", str(-row), ""] for row in range(120)]
+    saved = run(dict(paths=[outputs[-1]], target="probe", options=dict(view="preview", csv_only=True)))
+    item = saved["items"][0]
+    assert item["sample"]["rows"] == preview["rows"] and item["sample"]["more_rows"]
+    assert item["delimiter"] == "," and not item["more_text"] and not saved["previews"]
+    assert item["text"] == Path(outputs[-1]).read_bytes().decode("utf-8-sig")
+    first_csv = Path(outputs[0])
+    original_csv = first_csv.read_bytes()
+    imported = run(dict(job, paths=[first_csv], name="重读", target="xlsx"))
+    book = load_workbook(imported["paths"][0], read_only=True)
+    try:
+        assert list(book.active.values) == [
+            (f"01{row:03}", "复核,记录\n下一行", str(-row), None) for row in range(120)
+        ]
+    finally:
+        book.close()
+    assert first_csv.read_bytes() == original_csv
     assert source.read_bytes() == original
-    print("XLSX sample and 12 visible CSVs OK", flush=True)
+    print("XLSX sample, 12 visible CSVs, grid + raw text and CSV reimport OK", flush=True)
 
 
 def check(exe, root):
@@ -141,8 +211,10 @@ def check(exe, root):
     for t in ("jpg", "webp", "avif", "tiff", "ico"):
         with Image.open(convert(src, t)) as im:
             im.load()
+    check_text(root)
     check_tiff(root)
     check_sheets(root)
+    check_slide_text(root)
     if (exe.parent / "HEIF/HEIF.exe").exists():
         heic = convert(src, "heic")
         assert Image.open(heic).size == (256, 180)
@@ -209,6 +281,7 @@ def check(exe, root):
     workspace = run(dict(paths=sources, target="probe", options={"view": "pdf", "remaining": 2}))
     assert set(workspace["previews"]) == {"0-0", "1-0"}
     assert workspace["items"][1]["has_bookmarks"]
+    assert workspace["items"][1]["chapter_pages"] == [1]
     arranged = run(
         dict(
             paths=sources,

@@ -4,7 +4,7 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QEventLoop, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
@@ -261,6 +261,22 @@ def btn(text, fn, style="", pic=None):
     return w
 
 
+def preview_zoom(sheet, content):
+    shrink = btn("−", lambda: sheet.scale(0.8))
+    fit = btn("适应", lambda: sheet.scale(0))
+    grow = btn("＋", lambda: sheet.scale(1.25))
+    for button, label, keys in [
+        (shrink, "缩小" + content, ["Ctrl+-"]),
+        (fit, "适应窗口", ["Ctrl+0"]),
+        (grow, "放大" + content, ["Ctrl++", "Ctrl+="]),
+    ]:
+        button.setAccessibleName(label)
+        button.setToolTip(label + "  ·  " + " / ".join(keys))
+        for key in keys:
+            QShortcut(QKeySequence(key), button, activated=button.click)
+    return row(shrink, fit, grow), fit
+
+
 def combo(values, index=0):
     w = QComboBox()
     w.addItems(values)
@@ -479,7 +495,58 @@ class Worker(QThread):
             self.error = str(e) or type(e).__name__
 
 
-def probe(parent, paths, view="", **opts):
+class PreviewReader:
+    """Keep at most one active worker and one pending read per preview."""
+
+    def setup_reader(self, interval):
+        self.worker = self.pending_read = None
+        self.delay = QTimer(self)
+        self.delay.setSingleShot(True)
+        self.delay.setInterval(interval)
+        self.delay.timeout.connect(self.start_read)
+
+    def cancel_read(self, *, wait=False):
+        self.delay.stop()
+        self.pending_read = None
+        if self.worker:
+            self.worker.stop.set()
+            if wait:
+                self.worker.wait()
+                self.worker = None
+
+    def request_read(self, path, mtime, **options):
+        self.cancel_read()
+        self.pending_read = dict(target="probe", paths=[path], options=options)
+        if mtime is not None:
+            self.pending_read["mtimes"] = [mtime]
+        self.delay.start()
+
+    def start_read(self):
+        if self.worker or not self.pending_read:
+            return
+        self.worker = Worker(self.pending_read, 60)
+        self.pending_read = None
+        self.worker.finished.connect(self.read_finished)
+        self.worker.start()
+
+    def read_finished(self):
+        task, self.worker = self.worker, None
+        if not task:
+            return
+        if task.stop.is_set():
+            # The delay can expire before the cancelled worker exits.
+            if not self.delay.isActive():
+                self.start_read()
+        elif task.error:
+            self.load_error(task.error)
+        else:
+            self.display(task.result)
+
+    def load_error(self, message):
+        self.status.setText(message[:160])
+
+
+def probe(parent, paths, view="", *, on_error=None, **opts):
     task = Worker(dict(target="probe", paths=list(map(str, paths)), options=dict(view=view, **opts)), 180)
     dialog = QProgressDialog("正在本机读取文件…", "取消", 0, 100, parent)
     dialog.setWindowTitle("Forma")
@@ -504,7 +571,9 @@ def probe(parent, paths, view="", **opts):
     dialog.hide()
     dialog.deleteLater()
     if task.error:
-        if "PDF 需要正确的打开密码" in task.error and not task.stop.is_set():
+        if task.stop.is_set():
+            return None
+        if "PDF 需要正确的打开密码" in task.error and not (on_error and opts.get("pw")):
             from PySide6.QtWidgets import QInputDialog, QLineEdit
 
             password, ok = QInputDialog.getText(
@@ -512,8 +581,10 @@ def probe(parent, paths, view="", **opts):
             )
             if ok and password:
                 opts["pw"] = password
-                return probe(parent, paths, view, **opts)
-        elif not task.stop.is_set():
+                return probe(parent, paths, view, on_error=on_error, **opts)
+        elif on_error:
+            on_error(task.error)
+        else:
             warn(parent, task.error)
         return None
     task.result["pw"] = opts.get("pw", "")
@@ -528,22 +599,51 @@ def preview_images(parent, data=None, *, series=()):
     dialog.deleteLater()
 
 
-def preview(parent, path, pw="", *, series=()):
-    from .core import IMAGE
+def preview_text(parent, series):
+    from .textpreview import TextPreview
 
-    if Path(path).suffix.lower() == ".zip":
+    dialog = TextPreview(parent, series)
+    dialog.exec()
+    dialog.deleteLater()
+
+
+def preview_csv(parent, series):
+    from .csvpreview import CSVPreview
+
+    dialog = CSVPreview(parent, series)
+    dialog.exec()
+    dialog.deleteLater()
+
+
+def preview(parent, path, pw="", *, series=(), source_kind=None):
+    from .core import IMAGE
+    from .textreader import text_kind
+
+    # Imported documents have an inspected type even when their suffix is misleading.
+    kind = source_kind or Path(path).suffix.lower().lstrip(".")
+    pdf_only = bool(series) or kind == "pdf"
+    issues = []
+    if kind == "zip":
         return open_folder(path)
+    if not series and kind == "csv" and not source_kind:
+        return preview_csv(parent, [path])
+    if not series and not source_kind and text_kind(Path(path)):
+        return preview_text(parent, [path])
     data = probe(
-        parent, [path], "preview", pw=pw, pdf_only=bool(series),
+        parent, [path], "preview", pw=pw, pdf_only=pdf_only, on_error=issues.append if pdf_only else None,
         include_bookmarks=True, engine=getattr(parent.window(), "engine", "auto"),
     )
-    if not data:
+    if not data and not issues:
         return
-    kind = data["items"][0]["kind"]
+    kind = "pdf" if issues else data["items"][0]["kind"]
     if kind == "pdf":
         from .pdfpreview import PDFPreview
 
-        dialog = PDFPreview(parent, data, series=series)
+        dialog = PDFPreview(parent, str(path), data["pw"] if data else pw, series=series)
+        if issues:
+            dialog.load_error(issues[0])
+        else:
+            dialog.display(data)
         dialog.exec()
         dialog.deleteLater()
         return
