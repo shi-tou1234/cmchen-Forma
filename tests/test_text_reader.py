@@ -79,3 +79,63 @@ def test_text_result_guards_type_size_and_replacement(tmp_path):
         stream.truncate(16 * 1024**2 + 1)
     with pytest.raises(ValueError, match="16 MiB"):
         read(path)
+
+
+def test_search_crosses_parts_in_both_directions_and_wraps(tmp_path):
+    src = tmp_path / "查找.md"
+    query = "🌼[B].样本"
+    text = "İ\n" + "甲" * 29_996 + query + "\n" + "乙" * 30_000 + query.lower()
+    original = text.replace("\n", "\r\n").encode("utf-16")
+    src.write_bytes(original)
+    first = read(src, query=query.lower())
+    last = read(src, part=first["part"], query=query, offset=first["match"][1])
+    assert first["part"] == 1 and last["part"] == 3
+    for item, line, pos in [(first, 2, text.index(query)), (last, 3, text.index(query.lower()))]:
+        assert not item["wrapped"] and item["line"] == line
+        assert item["match"] == [pos, pos + len(query)]
+        i = pos - item["start"]
+        assert 0 <= i and len(item["text"]) <= 30_000
+        assert item["text"][i : i + len(query)] == text[pos : pos + len(query)]
+    assert read(src, query=query, offset=last["match"][1]) == dict(first, wrapped=True)
+    assert read(src, query=query, backward=True, offset=first["match"][0]) == dict(last, wrapped=True)
+    assert read(src, query=query, backward=True, offset=last["match"][0]) == first
+    assert read(src, query=query, part=2) == last
+    assert read(src, query=query, part=2, backward=True) == first
+    assert src.read_bytes() == original
+
+
+def test_search_is_literal_and_missing_text_keeps_the_current_part(tmp_path):
+    src = tmp_path / "说明.txt"
+    src.write_bytes(("a" * 30_000 + "plain a.b axb end").encode())
+    assert read(src, query="a.b", backward=True, part=2)["match"] == [30_006, 30_009]
+    item = read(src, query=".*", part=2)
+    assert item["part"] == 2 and item["text"] == "plain a.b axb end"
+    assert item["match"] is None and not item["wrapped"]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"query": 3},
+        {"query": "a" * 161},
+        {"query": "a\nb"},
+        {"offset": True},
+        {"offset": -1},
+        {"offset": 5},
+        {"backward": "false"},
+    ],
+)
+def test_search_rejects_invalid_query_offsets_or_direction(tmp_path, options):
+    path = tmp_path / "定位.txt"
+    path.write_bytes(b"abc")
+    with pytest.raises(ValueError, match="查找"):
+        read(path, **{"query": "a", **options})
+
+
+def test_repeated_search_returns_only_one_location_and_a_bounded_text_window(tmp_path):
+    path = tmp_path / "大量重复.txt"
+    path.write_bytes(b"a" * 1_000_000)
+    item = read(path, query="A", backward=True, offset=999_996)
+    assert item["match"] == [999_995, 999_996]
+    assert item["part"] == 34 and item["line"] == 1
+    assert "matches" not in item and len(item["text"]) == 10_000
