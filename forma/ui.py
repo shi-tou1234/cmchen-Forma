@@ -67,6 +67,7 @@ from .errors import OUTPUT_FOLDER, FormaError, error_text
 from .slideoptions import SlideOptions
 from .slidepreview import SlidePreview
 from .motion import TAP, TRAVEL, Check, Counter, Indicator, Progress, Tween, color, transition
+from .imports import finish_import, partition
 from .notice import NoticeDetails, report_import
 from .pdfoptions import SplitOptions, bookmark_option, searchable_option
 from .pdfview import PDFView
@@ -640,17 +641,13 @@ class Convert(QWidget):
             )
             self.host.message(text, "添加到文件转换", move_to_home, timeout=0)
             return
-        duplicates = []
+        if len(valid) == 1:
+            valid[0]["cover"] = data.get("previews", {}).get("cover")
+        duplicates, changes = [], []
         if not allow_duplicates:
-            known = {Path(it["path"]) for it in self.items}
-            unique = []
-            for it in valid:
-                key = Path(it["path"])
-                (duplicates if key in known else unique).append(it)
-                known.add(key)
-            valid = unique
+            valid, duplicates, changes = partition(self.items, valid)
             if not valid:
-                return report_import(self, errors, duplicates)
+                return finish_import(self, errors, duplicates, changes)
             kinds = [it["kind"] for it in valid]
         selected = self.indices() if self.items else []
         if not self.items:
@@ -663,8 +660,6 @@ class Convert(QWidget):
         elif self.awaiting_merge:
             self.intent = action = "merge"
             self.awaiting_merge = False
-        if len(valid) == 1:
-            valid[0]["cover"] = data.get("previews", {}).get("cover")
         self.items.extend(valid)
         self.last_edit = None
         self.refresh(selected)
@@ -672,9 +667,9 @@ class Convert(QWidget):
             self.host.message("压缩图片需要选择图片。已列出这些文件可用的格式。")
         elif action and action != "compress" and action not in self.outputs and not self.awaiting_merge:
             self.host.message("这些文件无法直接完成此操作，已列出可以保存的格式。")
-        report_import(self, errors, duplicates)
+        finish_import(self, errors, duplicates, changes)
 
-    def refresh(self, selected=()):
+    def refresh(self, selected=(), *, updating=False):
         n = len(self.items)
         if self.work.isHidden() == bool(n):
             transition(self, -6 if n else 6)
@@ -694,6 +689,8 @@ class Convert(QWidget):
         self.table.itemDelegate().labels.clear()
         if hasattr(self.table.viewport(), "_outgoing"):
             self.table.viewport()._outgoing.clear()
+        if updating:
+            transition(self.card if n == 1 else self.table.viewport(), -4)
         self.table.clearSelection()
         self.table.setRowCount(n)
         sortable = n > 1 and all(it["kind"] in PDF_INPUTS for it in self.items)
