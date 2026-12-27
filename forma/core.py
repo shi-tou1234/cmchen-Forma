@@ -80,6 +80,8 @@ MAX_PAGES = 2000
 MAX_WORKSPACE_PAGES = 500
 MAX_PACK_FILES = MAX_PAGES  # One ZIP can contain a complete page-by-page export.
 MAX_OUTPUT = 2 * 1024**3
+MAX_NAME = 160
+MAX_FILENAME_UNITS = 255
 
 
 def label(k):
@@ -134,16 +136,38 @@ def output_stem(name, target):
     return name
 
 
-def safe_name(name):
+def safe_name(name, *, limit=MAX_NAME):
     name = name.strip()
     require(
-        0 < len(name) <= 160
+        0 < len(name) <= limit
+        and len(name.encode("utf-16-le")) <= 2 * MAX_FILENAME_UNITS
         and not re.search(r'[<>:"/\\|?*\x00-\x1f]', name)
         and not name.endswith(".")
         and not re.match(r"(?i)^(?:con|nul|prn|aux|com\d|lpt\d)(?:\.|$)", name),
         "请使用有效的文件名，不能含路径、系统保留字或特殊符号",
     )
     return name
+
+
+def numbered_name(name, n, *, limit=MAX_NAME):
+    """Number a valid filename, keeping its extension and any trailing page number."""
+    original = safe_name(name, limit=limit)
+    if n == 1:
+        return original
+    path = Path(original)
+    stem = path.stem
+    suffix = f" ({n}){path.suffix}"
+    room = min(len(stem), limit - len(suffix))
+    while room > 0:
+        if room == len(stem):
+            candidate = stem
+        else:
+            tail = min(16, (room - 1) // 2)
+            candidate = stem[: room - tail - 1] + "…" + (stem[-tail:] if tail else "")
+        if len((candidate + suffix).encode("utf-16-le")) <= 2 * MAX_FILENAME_UNITS:
+            return safe_name(candidate + suffix, limit=limit)
+        room -= 1
+    raise ValueError("文件扩展名过长，无法自动编号")
 
 
 def local(path):

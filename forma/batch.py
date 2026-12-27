@@ -7,7 +7,7 @@ from PySide6.QtCore import QAbstractTableModel, Qt
 from PySide6.QtGui import QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QDialog, QHeaderView, QLineEdit, QSlider, QTableView, QWidget
 
-from .core import local, safe_name, size
+from .core import local, numbered_name, safe_name, size
 from .motion import Check, color
 from .widgets import Elided, box, btn, lbl, probe, row, spin, warn
 
@@ -193,11 +193,11 @@ class RenameDialog(QDialog):
                 stem = src.stem.replace(old, new) if old else src.stem
                 seq = f"-{self.start.value() + len(lines):03}" if self.number.isChecked() else ""
                 name = safe_name(f"{stamp}{prefix}{stem}{suffix}{seq}")
-                key = safe_name(name + src.suffix).casefold()
+                original = safe_name(name + src.suffix)
+                key = original.casefold()
                 n = counters.get(key, 1)
                 while True:
-                    candidate = name if n == 1 else f"{name} ({n})"
-                    filename = safe_name(candidate + src.suffix)
+                    filename = numbered_name(original, n)
                     folded = filename.casefold()
                     if folded not in used and folded not in self.existing:
                         break
@@ -206,7 +206,7 @@ class RenameDialog(QDialog):
                 collisions += int(n > 1)
                 used.add(folded)
                 self.selected.append(item)
-                self.names.append(candidate)
+                self.names.append(filename.removesuffix(src.suffix))
                 lines.append((src.name, filename))
             info = f"共 {len(lines)} 项" if lines else "没有匹配的文件"
             if collisions:

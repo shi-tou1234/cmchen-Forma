@@ -9,12 +9,14 @@ from pathlib import Path
 from .core import (
     DOCS,
     IMAGE,
+    MAX_FILENAME_UNITS,
     MAX_OUTPUT,
     MAX_PACK_FILES,
     MAX_WORKSPACE_PAGES,
     choices,
     detect,
     local,
+    numbered_name,
     require,
     safe_name,
 )
@@ -233,12 +235,13 @@ def execute(job, work, progress=lambda n: None):
         counters = {}
         with zipfile.ZipFile(out("zip"), "w", compression=zipfile.ZIP_DEFLATED, compresslevel=2) as z:
             for i, p in enumerate(paths):
-                name = safe_name(p.name)
+                # Earlier releases could append " (2)" to a full 160-character name.
+                name = safe_name(p.name, limit=MAX_FILENAME_UNITS)
                 key = name.casefold()
                 j = counters.get(key, 1)
                 while name.casefold() in used:
                     j += 1
-                    name = f"{p.stem} ({j}){p.suffix}"
+                    name = numbered_name(p.name, j, limit=MAX_FILENAME_UNITS)
                 counters[key] = j
                 used.add(name.casefold())
                 z.write(p, name)

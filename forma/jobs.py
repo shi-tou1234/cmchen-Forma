@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 
-from .core import HOME, MAX_OUTPUT, local, require, safe_name
+from .core import HOME, MAX_OUTPUT, local, numbered_name, require, safe_name
 
 
 def bind_process(proc):
@@ -44,10 +44,9 @@ def publish(work, files, folder, cancel):
         if cancel.is_set():
             raise InterruptedError("任务已取消")
         for i, (_, name) in enumerate(files):
-            p = folder / name
             tmp = Path(cache) / str(i)
             for n in range(1, 10001):
-                dest = p if n == 1 else p.with_stem(f"{p.stem} ({n})")
+                dest = folder / (name if n == 1 else numbered_name(name, n))
                 try:
                     if os.name == "nt":
                         tmp.rename(dest)
