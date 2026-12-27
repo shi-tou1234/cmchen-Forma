@@ -1,9 +1,38 @@
 """The worker-only bundle check must never start the desktop application."""
 
 import sys
+from zipfile import ZipFile
 from unittest.mock import Mock
 
 import pytest
+
+
+def test_source_and_portable_readmes_share_the_package_version(tmp_path, monkeypatch):
+    from forma import __version__
+    from tools import assemble
+
+    # A source checkout links to the package. Portable readers need the value offline.
+    readme = (assemble.ROOT / "README.md").read_bytes()
+    link = "[查看当前版本](forma/__init__.py)"
+    assert readme.decode("utf-8").count(link) == 1
+    (tmp_path / "README.md").write_bytes(readme)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "LICENSE").write_bytes(b"license")
+    folder = tmp_path / "dist"
+    out = folder / "Forma"
+    out.mkdir(parents=True)
+    (out / "Forma.exe").write_bytes(b"sample")
+    monkeypatch.setattr(assemble, "ROOT", tmp_path)
+    monkeypatch.setattr(assemble, "check_layout", Mock())
+    assemble.package(folder)
+    expected = readme.replace(link.encode(), f"当前版本 **{__version__}**".encode())
+    source, *portable = assemble.PACKAGES
+    with ZipFile(folder / source) as archive:
+        assert archive.read("Forma-src/README.md") == readme
+    for name in portable:
+        with ZipFile(folder / name) as archive:
+            assert archive.read("Forma/README.md") == expected
+    assert (tmp_path / "README.md").read_bytes() == readme
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows package")

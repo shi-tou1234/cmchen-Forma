@@ -2,7 +2,7 @@
 
 Forma 是一个本地优先的 Windows 文件处理工作台：把图片、PDF 或办公文档拖进窗口，选好想要的结果，点保存。原件保留，重名自动编号，文件全程在本机处理。
 
-当前版本：**1.1**（Windows x64，Python 3.13）
+Windows x64 · Python 3.13 · [查看当前版本](forma/__init__.py)
 
 ![Forma 首页](docs/images/main.png)
 
