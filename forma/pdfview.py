@@ -782,14 +782,10 @@ class PDFView(QWidget):
         warnings = []
         if only and not n:
             warnings.append("请在左侧选择要保存的页面。")
-        photos = self.photo_rows & rows if only else self.photo_rows
-        scans = self.tiff_rows & rows if only else self.tiff_rows
-        if photos or scans:
-            warnings.append("图片按 144 dpi 放入。")
-            if scans:
-                warnings.append("TIFF 逐页处理。")
-            if photos:
-                warnings.append("动图只取首帧。")
+        if self.photo_rows and (not only or self.photo_rows & rows):
+            warnings.append("图片按 144 dpi 放入，动图只取首帧。")
+        if self.tiff_rows and (not only or self.tiff_rows & rows):
+            warnings.append("TIFF 按 144 dpi 逐页放入。")
         if self.pw and (not editing or self.protect.currentIndex() == 2):
             warnings.append("保存后无需密码即可打开。")
         if editing and self.searchable.isChecked():

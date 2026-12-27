@@ -153,6 +153,22 @@ def test_select_rotate_and_extract_a_later_tiff_page(win, app, tmp_path):
     assert source.read_bytes() == original
 
 
+def test_mixed_page_hints_only_describe_included_sources(win, app, tmp_path):
+    src = scans(tmp_path)
+    photo = tmp_path / "照片.png"
+    Image.new("RGB", (80, 72), "blue").save(photo)
+    win.dispatch([str(src), str(photo)], "pdf")
+    view = win.pdf
+    view.only.click()
+    assert "TIFF" in view.impact.text() and "首帧" not in view.impact.text()
+    view.pages.setCurrentRow(3)
+    assert "TIFF" not in view.impact.text()
+    view.up.click()
+    assert "TIFF" not in view.impact.text()
+    view.pages.setCurrentRow(3)
+    assert "TIFF" in view.impact.text()
+
+
 @pytest.mark.parametrize("together", [True, False])
 def test_tiff_duplex_uses_original_page_numbers_and_file_sides(win, app, tmp_path, together):
     front, back = ("red", "green", "blue"), ("white", "yellow")
