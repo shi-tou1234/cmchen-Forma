@@ -159,6 +159,7 @@ QSpinBox::up-arrow {{image:url("{up}");height:9px;width:9px;}}
 QSpinBox::down-arrow {{image:url("{arrow}");height:9px;width:9px;}}
 QCheckBox::indicator,QListWidget::indicator {{border:1px solid {sub};border-radius:4px;width:14px;height:14px;background:{paper};}}
 QListWidget::indicator:checked {{background:#197159;image:url("{check}");border-color:#197159;}}
+QPlainTextEdit#noticeDetails {{padding:8px 10px;}}
 QLineEdit:focus,QSpinBox:focus,QComboBox:focus,QPlainTextEdit#noticeDetails:focus {{border-color:{accent};}}
 QScrollArea,QStackedWidget,QScrollArea>QWidget>QWidget {{border:0;background:transparent;}}
 QTableWidget,QListWidget,QPlainTextEdit,QTextEdit,QAbstractItemView {{background:{paper};border:1px solid {line};border-radius:8px;selection-background-color:{soft};selection-color:{accent};outline:none;gridline-color:{line};}}

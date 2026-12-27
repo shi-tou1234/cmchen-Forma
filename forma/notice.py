@@ -21,7 +21,8 @@ class NoticeDetails(QPlainTextEdit):
         self.setReadOnly(True)
         self.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
         self.setTabChangesFocus(True)
-        self.document().setDocumentMargin(10)
+        # Keep padding outside the scrolling document so a page ends on a full line.
+        self.document().setDocumentMargin(0)
         self.hide()
         host.stack.installEventFilter(self)
         host.notice_label.installEventFilter(self)
@@ -50,8 +51,9 @@ class NoticeDetails(QPlainTextEdit):
         page = self.host.stack
         area = page.contentsRect().translated(page.pos())
         lines = 6 if "\n" in self.reasons else 3
-        padding = 2 * (self.frameWidth() + int(self.document().documentMargin()))
-        height = min(area.height(), self.fontMetrics().lineSpacing() * lines + padding)
+        margins = self.contentsMargins()
+        height = self.fontMetrics().lineSpacing() * lines + margins.top() + margins.bottom()
+        height = min(area.height(), height)
         area.setTop(area.bottom() - height + 1)
         self.setGeometry(area)
 

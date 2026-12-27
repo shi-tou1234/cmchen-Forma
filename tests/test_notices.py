@@ -163,6 +163,30 @@ def test_only_offer_details_when_more_is_available_and_follow_resizing(win, app,
     assert win.notice_action.isVisible()
 
 
+@pytest.mark.parametrize("width", [360, 1160])
+def test_error_list_starts_and_scrolls_on_whole_lines(win, app, width):
+    win.resize(width, 640)
+    win.set_motion(True)
+    app.processEvents()
+    win.message("文件未能打开", details="\n".join(f"第 {n} 份 · 文件为空" for n in range(30)))
+    win.notice_action.click()
+    details = win.notice_details
+    app.processEvents()
+    for _ in range(2):
+        block = details.firstVisibleBlock()
+        count = 0
+        visible = details.viewport().rect()
+        while block.isValid():
+            bounds = details.blockBoundingGeometry(block).translated(details.contentOffset()).toRect()
+            if bounds.top() > visible.bottom():
+                break
+            assert bounds.top() >= visible.top() and bounds.bottom() <= visible.bottom()
+            count += 1
+            block = block.next()
+        assert count >= 5
+        QTest.keyClick(details, Qt.Key_PageDown)
+
+
 def test_page_and_layer_warnings_keep_the_current_document(win, app, tmp_path, monkeypatch):
     monkeypatch.setattr(ui.QMessageBox, "exec", lambda *_: pytest.fail("unexpected modal warning"))
     win.import_paths([sample_pdf(tmp_path)], "pdf")
