@@ -24,25 +24,25 @@ from .core import (
     safe_name,
 )
 from .errors import FormaError, error_text
-from .sources import source_info, verify_sources
+from .sources import CHECK_FIELDS, check_batch, checked_sources, require_current, source_info, verify_items
 
 
-def pdf_thumbnails(paths, opts, work, progress):
+def pdf_thumbnails(paths, rows, opts, work, progress):
     from . import images, pdf
     from .pdfbookmarks import chapter_pages, has_bookmarks
 
     # Validate the entire batch before spending time or disk space rendering it.
     remaining = min(MAX_WORKSPACE_PAGES, opts.get("remaining", MAX_WORKSPACE_PAGES))
-    rows, docs = [], []
+    docs = []
     total = 0
     with ExitStack() as stack:
-        for path in paths:
+        for path, item in zip(paths, rows, strict=True):
             kind = detect(path)
             require(
                 kind in PDF_INPUTS,
                 f"「{path.name}」不是 PDF 或图片。请先在「文件转换」另存为 PDF。",
             )
-            item = source_info(path, kind)
+            item["kind"] = kind
             doc = pdf.opened(stack, path, opts.get("pw", "")) if kind == "pdf" else None
             item["count"] = len(doc) if doc is not None else images.page_count(path, kind, remaining - total)
             item["locked"] = doc is not None and bool((doc.metadata or {}).get("encryption"))
@@ -53,7 +53,6 @@ def pdf_thumbnails(paths, opts, work, progress):
                 total <= remaining,
                 f"一次最多整理 {MAX_WORKSPACE_PAGES} 页，当前还可添加 {remaining} 页。请分批打开或使用转换页。",
             )
-            rows.append(item)
             docs.append(doc)
         done = 0
         reader = images.PageReader(stack)
@@ -71,6 +70,7 @@ def pdf_thumbnails(paths, opts, work, progress):
                 thumb.save(work / f"{i}-{j}.png")
                 done += 1
                 progress(95 * done // total)
+    check_batch(paths, rows)
     return {"items": rows}
 
 
@@ -89,7 +89,7 @@ def save_cover(work, path, kind, doc=None):
         image.save(work / "cover.png", compress_level=1)
 
 
-def text_preview(paths, opts, mtimes):
+def text_preview(paths, opts, job):
     csv_input = opts.get("csv_only")
     label = "CSV" if csv_input else "文本"
     require(opts.get("view") == "preview" and len(paths) == 1, f"每次预览一份{label}。")
@@ -97,7 +97,7 @@ def text_preview(paths, opts, mtimes):
     changed = f"{label}已变更，请重新读取。"
     try:
         item = source_info(path, "csv" if csv_input else "txt")
-        require(not mtimes or mtimes == [item["mtime"]], changed)
+        verify_items(job, [item], changed)
         if csv_input:
             from .sheets import read_csv_result
 
@@ -106,25 +106,28 @@ def text_preview(paths, opts, mtimes):
             from .textreader import read_part
 
             item.update(read_part(path, opts))
-        current = path.stat()
+        require_current(path, item, changed)
     except FileNotFoundError as error:
         raise FormaError(f"{label}文件已移动或不存在，请检查所在目录。") from error
-    require(current.st_mtime_ns == item["mtime"] and current.st_size == item["bytes"], changed)
     return {"items": [item]}
 
 
-def probe(paths, opts, work, progress):
+def probe(paths, opts, work, progress, job):
     rows = []
     mode = opts.get("view", "")
+    # An ordinary import keeps good files even if a neighbour is missing or replaced.
+    checked = mode or any(job.get(key) is not None for key in CHECK_FIELDS)
+    sources = checked_sources(job, paths) if checked else None
     if mode == "pdf":
-        return pdf_thumbnails(paths, opts, work, progress)
+        return pdf_thumbnails(paths, sources, opts, work, progress)
     cover = not mode and opts.get("cover") and len(paths) == 1
     if mode and mode not in ("sheet", "slide"):
         from . import images, pdf
     for i, path in enumerate(paths):
         progress(int(i / len(paths) * 90))
         try:
-            k = detect(path)
+            item = sources[i] if sources is not None else source_info(path)
+            item["kind"] = k = detect(path)
             if opts.get("pdf_only"):
                 require(k == "pdf", "此文件已不是 PDF，请检查所在目录。")
             if opts.get("image_only"):
@@ -137,15 +140,12 @@ def probe(paths, opts, work, progress):
 
                 require(mode == "image" and len(paths) == 1, "请在「编辑图片」中单独打开 Forma 图层工程。")
                 try:
-                    item = source_info(path, k)
                     info = unpack(path, work / "layers.rgba", progress)
-                    current = source_info(path, k)
+                    require_current(path, item, "图层工程已变更，请重新打开。")
                 except FileNotFoundError as error:
                     raise FormaError("图层工程已移动或不存在，请检查所在目录。") from error
-                require(current == item, "图层工程已变更，请重新打开。")
                 item.update(project=info, dims=[info["width"], info["height"]])
                 return {"items": [item]}
-            item = source_info(path, k)
             if not mode and k == "xlsx":
                 from .sheets import worksheet_info
 
@@ -224,7 +224,7 @@ def probe(paths, opts, work, progress):
                 with ExitStack() as stack:
                     index = opts.get("page", 0)
                     if k in IMAGE:
-                        # The workspace already counted this source and checks its mtime.
+                        # The workspace already counted and validated this source.
                         item["count"] = opts.get("source_count") or images.page_count(path, k, MAX_WORKSPACE_PAGES)
                         require(0 <= index < min(item["count"], MAX_WORKSPACE_PAGES), "图片页码超出范围")
                     d = pdf.opened(stack, path, opts.get("pw", ""), kind=k, page=index)
@@ -267,6 +267,7 @@ def probe(paths, opts, work, progress):
                 if mode == "image":
                     raise FormaError(f"「{path.name}」不是图片。请到「文件转换」选择保存格式。")
                 raise FormaError("暂时无法预览这个文件，请打开所在文件夹查看。")
+            require_current(path, item)
             rows.append(item)
         except Exception as e:
             if mode:
@@ -283,13 +284,12 @@ def execute(job, work, progress=lambda n: None):
     o = job.get("options", {})
     if target == "probe":
         if o.get("text_only") or o.get("csv_only"):
-            return text_preview(paths, o, job.get("mtimes"))
+            return text_preview(paths, o, job)
         for flag, name in (("pdf_only", "PDF"), ("image_only", "图片"), ("project_only", "图层工程")):
             if o.get(flag):
                 require(all(p.is_file() for p in paths), f"{name} 已移动或不存在，请检查所在目录。")
-    verify_sources(job, paths)
-    if target == "probe":
-        return probe(paths, o, work, progress)
+        return probe(paths, o, work, progress, job)
+    sources = checked_sources(job, paths)
     outputs = []
 
     def out(ext, suffix=""):
@@ -311,7 +311,7 @@ def execute(job, work, progress=lambda n: None):
 
         names = o.get("names", [job["name"]])
         require(len(paths) == len(names), "副本数量与名称不一致")
-        require(sum(p.stat().st_size for p in paths) <= MAX_OUTPUT, "单次副本总量超过 2 GiB")
+        require(sum(item["bytes"] for item in sources) <= MAX_OUTPUT, "单次副本总量超过 2 GiB")
         for index, (src, stem) in enumerate(zip(paths, names, strict=True)):
             detect(src)
             require(src.suffix, "请先给文件添加正确的扩展名")
@@ -357,6 +357,7 @@ def execute(job, work, progress=lambda n: None):
         length = path.stat().st_size
         total += length
         require(length > 0 and total <= MAX_OUTPUT, "输出为空或总大小超过 2 GiB")
+    check_batch(paths, sources)
     return {"files": [(p.name, n) for p, n in outputs], "note": note, "bytes": total}
 
 

@@ -5,6 +5,7 @@ from .errors import MISSING, FormaError
 
 
 CHANGED = "源文件已变更，请重新导入。"
+CHECK_FIELDS = {"mtimes": "mtime", "sizes": "bytes", "file_ids": "file_id"}
 
 
 def source_info(path, kind=None, *, info=None):
@@ -14,27 +15,42 @@ def source_info(path, kind=None, *, info=None):
     return dict(kind=kind, path=str(path), bytes=info.st_size, mtime=info.st_mtime_ns, file_id=identity)
 
 
-def source_checks(items):
-    return dict(
-        mtimes=[item["mtime"] for item in items],
-        sizes=[item["bytes"] for item in items],
-        file_ids=[item.get("file_id") for item in items],
-    )
+def source_key(item):
+    return item["path"], item["mtime"], item.get("bytes"), item.get("file_id")
 
 
-def verify_sources(job, paths, message=CHANGED):
-    # Individual worker requests may only have timestamps, or no previous read at all.
-    if not any(job.get(key) is not None for key in ("mtimes", "sizes", "file_ids")):
-        return
+def require_current(path, item, message=CHANGED):
+    require(source_key(source_info(path)) == source_key(item), message)
+
+
+def check_batch(paths, items):
     try:
-        current = source_checks([source_info(path) for path in paths])
+        for path, item in zip(paths, items, strict=True):
+            require_current(path, item)
     except FileNotFoundError as error:
         raise FormaError(MISSING) from error
-    for key, actual in current.items():
+
+
+def source_checks(items):
+    return {key: [item.get(field) for item in items] for key, field in CHECK_FIELDS.items()}
+
+
+def verify_items(job, items, message=CHANGED):
+    # Individual worker requests may only have timestamps, or no previous read at all.
+    for key, field in CHECK_FIELDS.items():
         expected = job.get(key)
         if expected is None:
             continue
-        require(isinstance(expected, list) and len(expected) == len(paths), message)
-        for old, new in zip(expected, actual, strict=True):
-            if key != "file_ids" or old is not None:
-                require(old == new, message)
+        require(isinstance(expected, list) and len(expected) == len(items), message)
+        for old, item in zip(expected, items, strict=True):
+            if field != "file_id" or old is not None:
+                require(old == item[field], message)
+
+
+def checked_sources(job, paths):
+    try:
+        items = [source_info(path) for path in paths]
+    except FileNotFoundError as error:
+        raise FormaError(MISSING) from error
+    verify_items(job, items)
+    return items

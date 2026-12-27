@@ -13,6 +13,7 @@ from PIL import ExifTags, Image, ImageChops, ImageOps
 
 from .core import HEIF, MAX_PAGES, MAX_PIXELS, check_pixels, require, size
 from .errors import BAD_IMAGE, FormaError
+from .sources import require_current
 
 
 def heif(src, dest, q=88, limit=0):
@@ -168,15 +169,11 @@ def preview(path, kind, details):
         details["dims"] = list(im.size)
         im.thumbnail((1300, 1000))
         im.info.pop("exif", None)
-        current = path.stat()
+        require_current(path, details, "图片已变更，请重新读取。")
     except FileNotFoundError as error:
         raise FormaError("图片已移动或不存在，请检查所在目录。") from error
     except OSError as error:
         raise FormaError(BAD_IMAGE) from error
-    require(
-        current.st_mtime_ns == details["mtime"] and current.st_size == details["bytes"],
-        "图片已变更，请重新读取。",
-    )
     return im
 
 
