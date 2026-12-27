@@ -2,7 +2,8 @@
 
 import pytest
 from PIL import Image
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QInputDialog
 
@@ -275,10 +276,14 @@ def test_series_can_jump_from_a_missing_first_file_to_the_last_image(win, app, t
     inspect_preview(win, paths[0], inspect, from_history=True)
 
 
-def test_preview_tracks_the_latest_picture_and_rejects_a_changed_result(win, app, tmp_path):
+def test_preview_tracks_the_latest_picture_and_rejects_a_changed_result(win, app, tmp_path, monkeypatch):
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", opened.append)
+    other = tmp_path / "另一目录"
+    other.mkdir()
     paths = []
     for index, color in enumerate(("red", "green", "blue")):
-        path = tmp_path / f"原图-{index}.png"
+        path = (other if index == 2 else tmp_path) / f"原图-{index}.png"
         Image.new("RGB", (140, 200), color).save(path)
         paths.append(str(path))
     win.goto(4)
@@ -292,12 +297,16 @@ def test_preview_tracks_the_latest_picture_and_rejects_a_changed_result(win, app
         dialog.next.click()
         wait_for(app, dialog.sheet.isVisible)
         assert dialog.sheet.page.toImage().pixelColor(10, 10).name() == "#0000ff"
+        dialog.folder.click()
+        assert opened == [QUrl.fromLocalFile(str(other))]
         Image.new("RGB", (140, 200), "gold").save(paths[0])
         dialog.files.setCurrentIndex(0)
         wait_for(app, lambda: "已变更" in dialog.status.text())
         assert not dialog.sheet.isVisible()
         assert "重新读取" in dialog.status.text()
         assert dialog.retry.isVisible() and not dialog.fit.isEnabled()
+        dialog.folder.click()
+        assert opened[-1] == QUrl.fromLocalFile(str(tmp_path))
         QTest.keyClick(dialog, Qt.Key_F5)
         wait_for(app, dialog.sheet.isVisible)
         assert dialog.sheet.page.toImage().pixelColor(10, 10).name() == "#ffd700"

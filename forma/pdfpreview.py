@@ -5,7 +5,7 @@ from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtGui import QColor, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QBoxLayout,
     QComboBox,
@@ -13,12 +13,10 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QSizePolicy,
     QSplitter,
-    QTextEdit,
-    QWidget,
 )
 
 from .resultpreview import ResultPreview
-from .widgets import box, btn, combo, focus_input, lbl, open_folder, preview_zoom, row, spin
+from .widgets import box, btn, combo, focus_input, lbl, preview_zoom, row, search_mark, spin
 
 
 class PDFPreview(ResultPreview):
@@ -97,13 +95,22 @@ class PDFPreview(ResultPreview):
         self.text_limit = lbl("本页文字只显示前 3 万字符。", "muted", True)
         self.text_limit.hide()
         layout.addWidget(self.text_limit)
-        self.feedback = QWidget()
-        feedback = box(self.feedback)
-        feedback.addStretch()
-        self.problem = lbl("", "h2", True)
-        self.problem.setAlignment(Qt.AlignCenter)
-        feedback.addWidget(self.problem)
-        self.status = lbl("", "muted", True)
+        self.setup_feedback(layout, "PDF", "primary", wrap=True)
+        self.retry.setMinimumWidth(122)
+        self.password.textChanged.connect(lambda text: self.retry.setEnabled(bool(text)))
+        self.password.returnPressed.connect(self.retry.click)
+        self.zoom, self.fit = preview_zoom(self.sheet, "页面")
+        for key, fn in [
+            ("Ctrl+F", lambda: focus_input(self.query)),
+            ("F3", lambda: self.jump(1)),
+            ("Shift+F3", lambda: self.jump(-1)),
+        ]:
+            QShortcut(QKeySequence(key), self, activated=fn)
+        self.page.valueChanged.connect(self.request)
+        self.setup_footer(self.page, self.zoom)
+        self.set_feedback(False)
+
+    def add_status(self, feedback):
         self.previous_match = btn("上一匹配页", lambda: self.jump(-1), "link")
         self.next_match = btn("下一匹配页", lambda: self.jump(1), "link")
         search = row(self.status, self.previous_match, self.next_match, g=4)
@@ -115,24 +122,6 @@ class PDFPreview(ResultPreview):
         self.password.setPlaceholderText("输入打开密码")
         self.password.setMinimumWidth(224)
         feedback.addWidget(self.password, 0, Qt.AlignCenter)
-        self.setup_retry(feedback, "PDF", "primary")
-        self.retry.setMinimumWidth(122)
-        self.password.textChanged.connect(lambda text: self.retry.setEnabled(bool(text)))
-        self.password.returnPressed.connect(self.retry.click)
-        feedback.addStretch()
-        layout.addWidget(self.feedback)
-        self.zoom, self.fit = preview_zoom(self.sheet, "页面")
-        folder = btn("打开所在目录", lambda: open_folder(self.path), "link")
-        layout.addWidget(row(self.zoom, None, folder))
-        for key, fn in [
-            ("Ctrl+F", lambda: focus_input(self.query)),
-            ("F3", lambda: self.jump(1)),
-            ("Shift+F3", lambda: self.jump(-1)),
-        ]:
-            QShortcut(QKeySequence(key), self, activated=fn)
-        self.page.valueChanged.connect(self.request)
-        self.setup_navigation(self.page)
-        self.set_feedback(False)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -173,11 +162,7 @@ class PDFPreview(ResultPreview):
             doc = self.transcript.document()
             cursor = doc.find(self.term)
             while not cursor.isNull() and len(marks) < 200:
-                mark = QTextEdit.ExtraSelection()
-                mark.cursor = cursor
-                mark.format.setBackground(QColor("#ffdf81"))
-                mark.format.setForeground(QColor("#23201a"))
-                marks.append(mark)
+                marks.append(search_mark(cursor))
                 cursor = doc.find(self.term, cursor)
         self.transcript.setExtraSelections(marks)
         if marks:

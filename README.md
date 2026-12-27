@@ -131,7 +131,7 @@ python -m venv .env
 │   ├── imagepreview.py     # 成品图片缩放、按序号与文件名切换
 │   ├── textreader.py       # 文本分段与跨段查找
 │   ├── textpreview.py      # 原文预览、段号跳转与行号提示
-│   ├── resultpreview.py    # 按需读取当前成品、中途取消与文件变更检查
+│   ├── resultpreview.py    # 成品按需读取、取消、文件变更检查、重读提示与底栏
 │   ├── batch.py            # 批量重命名预览与压缩画质对比
 │   ├── ui.py               # 六个页面与队列管理
 │   ├── notice.py           # 页脚错误列表与阅读状态

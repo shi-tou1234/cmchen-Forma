@@ -20,13 +20,14 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSpinBox,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
 from .errors import error_text
 from .jobs import run
-from .motion import Button, Card, Tween, transition
+from .motion import Button, Card, Tween, color, transition
 from .sources import source_checks
 
 ICONS = {
@@ -94,7 +95,8 @@ def theme(root, dark):
     )
     app = QApplication.instance()
     for key, value in dict(
-        paper=paper, ink=ink, sub=sub, accent=accent, fg=fg, soft=soft, line=line, hover=hover
+        paper=paper, ink=ink, sub=sub, accent=accent, fg=fg, soft=soft, line=line, hover=hover,
+        match="#ffdf81", match_ink="#23201a",
     ).items():
         app.setProperty("forma_" + key, value)
     root.editor.view.set_tiles(dark)
@@ -261,6 +263,14 @@ def btn(text, fn, style="", pic=None):
     if fn:
         w.clicked.connect(lambda checked=False: fn())
     return w
+
+
+def search_mark(cursor):
+    mark = QTextEdit.ExtraSelection()
+    mark.cursor = cursor
+    mark.format.setBackground(color("match"))
+    mark.format.setForeground(color("match_ink"))
+    return mark
 
 
 def preview_zoom(sheet, content):

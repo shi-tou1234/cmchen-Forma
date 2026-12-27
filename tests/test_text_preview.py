@@ -5,7 +5,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QInputDialog
 
-from test_pdf_preview import inspect_preview
+from test_pdf_preview import check_highlight, inspect_preview
 from test_ui import app as app, saved_files, wait_for, win as win
 
 
@@ -59,6 +59,7 @@ def test_keyboard_search_handles_unicode_and_spanning_matches_and_clears_on_edit
         key(d.query, Qt.Key_Return)
         wait_for(app, lambda: ready(d))
         assert hit() == needle and d.part.value() == 1
+        check_highlight(app, d.body)
         assert "行" in d.status.text() and len(d.body.toPlainText()) <= 30_000
         key(d, Qt.Key_F3)
         wait_for(app, lambda: ready(d))

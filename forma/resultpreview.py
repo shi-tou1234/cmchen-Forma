@@ -4,11 +4,11 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
-from PySide6.QtWidgets import QComboBox, QDialog, QPushButton, QScrollArea
+from PySide6.QtWidgets import QComboBox, QDialog, QPushButton, QScrollArea, QWidget
 
 from .pdfview import Sheet
 from .sources import file_version
-from .widgets import Elided, PreviewReader, btn, combo, focus_input, lbl, row, spin
+from .widgets import Elided, PreviewReader, box, btn, combo, focus_input, lbl, open_folder, row, spin
 
 
 class PreviewDialog(PreviewReader, QDialog):
@@ -54,13 +54,26 @@ class PreviewDialog(PreviewReader, QDialog):
             self.previous.setEnabled(number > 1)
             self.next.setEnabled(number < len(self.series))
 
-    def setup_retry(self, layout, kind, style=""):
+    def setup_feedback(self, layout, kind, style="", *, wrap=False):
+        self.feedback = QWidget()
+        message = box(self.feedback)
+        message.addStretch()
+        self.problem = lbl("", "h2", wrap)
+        self.problem.setAlignment(Qt.AlignCenter)
+        message.addWidget(self.problem)
+        self.status = lbl("", "muted", True)
+        self.add_status(message)
         self.retry = btn("重新读取", self.reload, style)
         gap = " " if kind.isascii() else ""
         self.retry.setToolTip(f"F5 读取原位置当前的{gap}{kind}")
         self.changed_message = f"{kind}{gap}已变更。重新读取将显示原位置的新文件。"
-        layout.addWidget(self.retry, 0, Qt.AlignCenter)
+        message.addWidget(self.retry, 0, Qt.AlignCenter)
+        message.addStretch()
+        layout.addWidget(self.feedback)
         QShortcut(QKeySequence("F5"), self.retry, activated=self.retry.click)
+
+    def add_status(self, layout):
+        layout.addWidget(self.status)
 
     def load_error(self, message):
         super().load_error(self.changed_message if "已变更" in message else message)
@@ -71,7 +84,9 @@ class PreviewDialog(PreviewReader, QDialog):
             self.versions.pop(self.path, None)
             self.reopen()
 
-    def setup_navigation(self, position, *, file_keys=False):
+    def setup_footer(self, position, *controls, file_keys=False):
+        self.folder = btn("打开所在目录", lambda: open_folder(self.path), "link")
+        self.layout().addWidget(row(*controls, None, self.folder))
         # Return commits the position without clicking a dialog button.
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)

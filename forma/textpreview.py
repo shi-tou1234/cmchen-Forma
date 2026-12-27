@@ -3,12 +3,12 @@
 from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtGui import QColor, QKeySequence, QShortcut, QTextCursor
-from PySide6.QtWidgets import QComboBox, QLineEdit, QPlainTextEdit, QTextEdit, QWidget
+from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
+from PySide6.QtWidgets import QComboBox, QLineEdit, QPlainTextEdit
 
 from .resultpreview import PreviewDialog
 from .textreader import PART_SIZE
-from .widgets import Elided, box, btn, combo, focus_input, lbl, open_folder, row, spin
+from .widgets import Elided, box, btn, combo, focus_input, lbl, row, search_mark, spin
 
 
 class TextPreview(PreviewDialog):
@@ -66,23 +66,12 @@ class TextPreview(PreviewDialog):
         self.body.setAccessibleName("文本原文，只读")
         self.body.document().setDocumentMargin(12)
         layout.addWidget(self.body, 1)
-        self.feedback = QWidget()
-        message = box(self.feedback)
-        message.addStretch()
-        self.problem = lbl("暂时无法预览这份文本", "h2", True)
-        self.problem.setAlignment(Qt.AlignCenter)
-        message.addWidget(self.problem)
-        self.status = lbl("", "muted", True)
-        message.addWidget(self.status)
-        self.setup_retry(message, "文本", "primary")
-        message.addStretch()
-        layout.addWidget(self.feedback)
-        self.folder = btn("打开所在目录", lambda: open_folder(self.path), "link")
-        layout.addWidget(row(None, self.folder))
+        self.setup_feedback(layout, "文本", "primary", wrap=True)
+        self.problem.setText("暂时无法预览这份文本")
         QShortcut(QKeySequence("Ctrl+F"), self.query, activated=lambda: focus_input(self.query))
         QShortcut(QKeySequence("F3"), self.next_match, activated=self.next_match.click)
         QShortcut(QKeySequence("Shift+F3"), self.previous_match, activated=self.previous_match.click)
-        self.setup_navigation(self.part, file_keys=True)
+        self.setup_footer(self.part, file_keys=True)
         self.change(0)
 
     def change(self, index):
@@ -191,14 +180,10 @@ class TextPreview(PreviewDialog):
 
     def mark(self, text, begin, end):
         # Qt cursor positions use UTF-16 code units, including for emoji.
-        mark = QTextEdit.ExtraSelection()
         cursor = self.body.textCursor()
         cursor.setPosition(len(text[:begin].encode("utf-16-le")) // 2)
         cursor.setPosition(len(text[:end].encode("utf-16-le")) // 2, QTextCursor.KeepAnchor)
-        mark.cursor = cursor
-        mark.format.setBackground(QColor("#ffdf81"))
-        mark.format.setForeground(QColor("#23201a"))
-        self.body.setExtraSelections([mark])
+        self.body.setExtraSelections([search_mark(cursor)])
         cursor.clearSelection()
         self.body.setTextCursor(cursor)
         self.body.centerCursor()

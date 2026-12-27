@@ -1,12 +1,12 @@
 """Inspect published CSV files without running a spreadsheet application."""
 
 from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtWidgets import QComboBox, QPlainTextEdit, QWidget
+from PySide6.QtWidgets import QComboBox, QPlainTextEdit
 
 from .resultpreview import PreviewDialog
 from .sheetpreview import SampleGrid
 from .sheets import SEPARATORS
-from .widgets import box, btn, lbl, open_folder, row
+from .widgets import box, btn, row
 
 
 class CSVPreview(PreviewDialog):
@@ -34,20 +34,8 @@ class CSVPreview(PreviewDialog):
         self.raw.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.raw.document().setDocumentMargin(10)
         layout.addWidget(self.raw, 1)
-        self.feedback = QWidget()
-        message = box(self.feedback)
-        message.addStretch()
-        self.problem = lbl("", "h2")
-        self.problem.setAlignment(Qt.AlignCenter)
-        message.addWidget(self.problem)
-        self.status = lbl("", "muted", True)
-        message.addWidget(self.status)
-        self.setup_retry(message, "CSV")
-        message.addStretch()
-        layout.addWidget(self.feedback)
-        self.folder = btn("打开所在目录", lambda: open_folder(self.path), "link")
-        layout.addWidget(row(None, self.folder))
-        self.setup_navigation(self.position, file_keys=True)
+        self.setup_feedback(layout, "CSV")
+        self.setup_footer(self.position, file_keys=True)
         self.change(1)
 
     def change(self, number):

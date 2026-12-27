@@ -1,11 +1,10 @@
 """Read-only, size-bounded preview of a saved image."""
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QWidget
 
 from .core import size
 from .resultpreview import ResultPreview
-from .widgets import box, btn, lbl, open_folder, preview_zoom, row
+from .widgets import box, preview_zoom
 
 
 class ImagePreview(ResultPreview):
@@ -16,21 +15,9 @@ class ImagePreview(ResultPreview):
         self.setup_files(layout, "图片", "张")
         self.sheet.setAccessibleName("图片预览")
         layout.addWidget(self.scroll, 1)
-        self.feedback = QWidget()
-        message = box(self.feedback, g=8)
-        message.addStretch()
-        self.problem = lbl("", "h2")
-        self.problem.setAlignment(Qt.AlignCenter)
-        message.addWidget(self.problem)
-        self.status = lbl("", "muted", True)
-        message.addWidget(self.status)
-        self.setup_retry(message, "图片")
-        message.addStretch()
-        layout.addWidget(self.feedback)
+        self.setup_feedback(layout, "图片")
         self.zoom, self.fit = preview_zoom(self.sheet, "图片")
-        self.folder = btn("打开所在目录", lambda: open_folder(self.path), "link")
-        layout.addWidget(row(self.zoom, None, self.folder))
-        self.setup_navigation(self.position)
+        self.setup_footer(self.position, self.zoom)
         self.select_file(1)
         if data:
             self.display(data)

@@ -210,6 +210,12 @@ def test_text_preview_does_not_recreate_large_vertical_margins_with_blank_lines(
     assert "\n\n\n" not in text
 
 
+def check_highlight(app, view):
+    mark = view.extraSelections()[0]
+    assert mark.format.background().color().name() == app.property("forma_match")
+    assert mark.format.foreground().color().name() == app.property("forma_match_ink")
+
+
 def test_text_panel_tracks_search_page_and_closes_without_modifying_file(win, app, tmp_path):
     src = sample(tmp_path)
     before = src.read_bytes()
@@ -224,6 +230,7 @@ def test_text_panel_tracks_search_page_and_closes_without_modifying_file(win, ap
         assert not dialog.transcript.toPlainText()
         wait_for(app, lambda: dialog.transcript.toPlainText() == "Rose")
         assert dialog.page.value() == 2 and dialog.transcript.extraSelections()
+        check_highlight(app, dialog.transcript)
         dialog.resize(360, 574)
         app.processEvents()
         assert dialog.splitter.orientation() == Qt.Vertical and dialog.sheet.isVisible()
