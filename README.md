@@ -140,6 +140,7 @@ python -m venv .env
 ├── heif_tool.py            # 可独立使用的 PNG <-> HEIF 命令行工具
 ├── tools/                  # 构建与发行脚本
 │   ├── build_app.py        # 生成多尺寸图标并打包主程序
+│   ├── bundle_files.py     # 筛选源码、文档、应用资源和许可文件
 │   ├── build_heif.py       # 打包独立 HEIF 工具
 │   ├── unpack_office.py    # 从官方 MSI 解包 LibreOffice
 │   └── assemble.py         # 装配引擎、许可清单、源码包与发行压缩包
@@ -168,6 +169,8 @@ $out = "dist-$(Get-Date -Format yyyyMMdd-HHmmss)"
 ```
 
 `tools/assemble.py archive` 会在输出目录生成 `Forma-Windows-x64.zip`、`Forma-no-Office-x64.zip`、`Forma-source.zip` 与 `SHA256SUMS.txt`。`build/`、`dist*/`、`LibreOffice/`、虚拟环境与日志均为本地构建产物，已在 `.gitignore` 中排除。
+
+在 Git 工作区构建时，打包脚本从当前提交取得项目文件名，再读取工作区内容。归档前请核对工作区和[文件范围](docs/构建.md#打包输入)。
 
 ## 已知限制
 

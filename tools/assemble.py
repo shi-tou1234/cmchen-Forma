@@ -65,8 +65,10 @@ def office_files(src, dst):
 
 
 def notices(out):
+    from tools.bundle_files import copy_section, project_files
+
     licenses = out / "licenses"
-    shutil.copytree(ROOT / "licenses", licenses)
+    copy_section(ROOT, project_files(ROOT), "licenses", licenses)
     inventory = []
     for d in distributions():
         name = d.name
@@ -108,17 +110,6 @@ def archive(path, files):
     return digest + "  " + path.name
 
 
-def source_files():
-    for d in ("forma", "assets", "tests", "tools", "docs", "licenses"):
-        for p in (ROOT / d).rglob("*"):
-            rel = p.relative_to(ROOT)
-            if p.is_file() and "__pycache__" not in rel.parts:
-                yield p, "Forma-src/" + rel.as_posix()
-    for pat in ("*.py", "requirements*.txt", "README.md", "LICENSE", ".gitignore"):
-        for p in ROOT.glob(pat):
-            yield p, "Forma-src/" + p.name
-
-
 def check_version(exe):
     """Read the Windows resource without starting the program."""
     import win32api
@@ -143,6 +134,7 @@ def check_version(exe):
 
 def package(folder):
     from forma import __version__
+    from tools.bundle_files import copy_section, project_files
 
     out = folder / "Forma"
     check_layout(out, "full")
@@ -157,7 +149,8 @@ def package(folder):
     with tempfile.TemporaryDirectory(dir=folder, prefix=".pack-") as temp:
         stage = Path(temp)
         docs = stage / "Forma"
-        shutil.copytree(ROOT / "docs", docs / "docs")
+        inputs = project_files(ROOT)
+        copy_section(ROOT, inputs, "docs", docs / "docs")
         shutil.copyfile(ROOT / "LICENSE", docs / "LICENSE")
         # The portable ZIPs do not include Python source. Keep the source README untouched.
         link = "[查看当前版本](forma/__init__.py)".encode()
@@ -178,9 +171,10 @@ def package(folder):
                 if p.is_file():
                     yield p, p.relative_to(stage)
 
+        sources = ((ROOT / path, "Forma-src/" + path.as_posix()) for path in inputs)
         hashes = [
             archive(stage / name, entries)
-            for name, entries in zip(PACKAGES, (source_files(), files(True), files(False)), strict=True)
+            for name, entries in zip(PACKAGES, (sources, files(True), files(False)), strict=True)
         ]
         (stage / "SHA256SUMS.txt").write_text("\n".join(hashes) + "\n", encoding="utf-8")
         for name in extras:
