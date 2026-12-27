@@ -819,6 +819,8 @@ class Convert(QWidget):
             msg = "只提取文档里的图片。要保存整页，请选「每页转成 PNG 图片」。"
         elif t == "split":
             msg = "每份自动编号。指定在哪几页后拆分，请到「整理 PDF」。"
+            if page_count <= MAX_WORKSPACE_PAGES and any(it.get("has_bookmarks") for it in active):
+                msg = "每份自动编号。要按一级书签或指定页拆分，请点「整理 PDF 页面」。"
         elif t == "frames" and kinds == {"tiff"}:
             msg = f"将按顺序保存 {minimum_pages(active)} 张 PNG 图片，自动编号。"
         elif t == "frames" or (not imgs and t in RASTER):

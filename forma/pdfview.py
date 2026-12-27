@@ -850,7 +850,7 @@ class PDFView(QWidget):
                 # The zero-based position of each chapter is the one-based
                 # page number after which the preceding part must end.
                 order = sorted(rows) if only else range(total)
-                chapters = [i for i, row in enumerate(order) if i and row in self.chapter_rows]
+                chapters = [i for i, row in enumerate(order) if row in self.chapter_rows]
             split_ok = self.split.review(n if only else total, chapters=chapters)
         self.save_btn.setEnabled(split_ok and (not only or bool(n)) and not (pinned and not marked) and not outside)
         warnings = []

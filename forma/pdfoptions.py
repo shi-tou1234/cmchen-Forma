@@ -58,10 +58,8 @@ class SplitOptions(QWidget):
         self.after.setVisible(manual)
         self.adjust.setVisible(chapters)
         self.hint.setVisible(manual or chapters)
-        self.hint.setText(
-            "在一级书签指向的页面前拆分。首个书签前的页面单独保存。"
-            if chapters else "只计算本次导出的页面，从 1 开始编号。"
-        )
+        if manual:
+            self.hint.setText("只计算本次导出的页面，从 1 开始编号。")
         self.fixed.setVisible(not (manual or chapters))
         self.changed.emit()
 
@@ -72,7 +70,8 @@ class SplitOptions(QWidget):
 
     def reset(self):
         self.mode.setCurrentIndex(0)
-        self.mode.removeItem(2)
+        if self.mode.count() > 2:
+            self.mode.removeItem(2)
         self.chapter_after = ""
         self.every.setValue(1)
         self.after.clear()
@@ -107,11 +106,17 @@ class SplitOptions(QWidget):
         if self.mode.currentIndex() == 2:
             # Keep this mode when the selection loses its last boundary.
             # Falling back to the default would silently save one file per page.
-            self.chapter_after = ",".join(map(str, chapters or []))
-            self.adjust.setEnabled(bool(chapters))
-            if not chapters:
+            cuts = [n for n in chapters or () if n > 0]
+            self.chapter_after = ",".join(map(str, cuts))
+            self.adjust.setEnabled(bool(cuts))
+            self.hint.setVisible(bool(cuts))
+            if not cuts:
+                self.hint.clear()
                 self.summary.setText("没有指向本次第 2 页或后续页的一级书签。请调整选页或拆分方式。")
                 return False
+            pages = "、".join(str(n + 1) for n in cuts[:6])
+            prefix = f"前 {cuts[0]} 页单独保存。" if chapters[0] else ""
+            self.hint.setText(f"{prefix}从第 {pages}{' 等页' if len(cuts) > 6 else ' 页'}起另存新文件。")
         if self.mode.currentIndex() in (1, 2):
             try:
                 groups = split_ranges(count, after=self.options()["split_after"])

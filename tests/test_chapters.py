@@ -4,6 +4,7 @@ import json
 
 import pymupdf as fitz
 import pytest
+from PIL import Image
 
 from forma.core import MAX_WORKSPACE_PAGES, PDFOUT
 from forma.engine import execute
@@ -74,6 +75,7 @@ def test_split_before_top_level_targets_preserves_front_matter_and_all_pages(win
     view.folder.setText(str(tmp_path))
     chapter_mode(view)
     assert view.split.options() == {"split_after": "1,4"}
+    assert "第 2、5 页" in view.split.hint.text() and "前 1 页" in view.split.hint.text()
     assert "3 份" in view.split.summary.text() and "1、3、3" in view.split.summary.text()
     assert not view.bookmarks.isChecked() and view.save_btn.isEnabled()
     files = saved_files(win, app, view.save_btn)
@@ -94,6 +96,7 @@ def test_split_follows_export_order_subset_and_undo_without_silent_fallback(win,
     view.pages.selectAll()
     view.reverse_selection()
     assert view.split.options() == {"split_after": "2,5"}
+    assert "第 3、6 页" in view.split.hint.text()
     view.undo()
     assert view.split.options() == {"split_after": "1,4"}
     view.only.click()
@@ -101,6 +104,7 @@ def test_split_follows_export_order_subset_and_undo_without_silent_fallback(win,
     assert not view.save_btn.isEnabled() and "一级书签" in view.split.summary.text()
     view.choose_rows([1, 3, 4, 6])
     assert view.save_btn.isEnabled() and view.split.options() == {"split_after": "2"}
+    assert "第 3 页" in view.split.hint.text() and "前 2 页" not in view.split.hint.text()
     view.bookmarks.click()
     parts = saved_files(win, app, view.save_btn)
     assert len(parts) == 2
@@ -134,3 +138,42 @@ def test_all_workspace_boundaries_fit_manual_editor(app):
     assert controls.review(count, chapters=boundaries)
     controls.adjust.click()
     assert controls.options() == {"split_after": ",".join(map(str, boundaries))}
+
+
+def test_chapters_recalculate_across_files_with_a_cover_delete_and_undo(win, app, tmp_path):
+    photo = tmp_path / "Cover.png"
+    Image.new("RGB", (60, 80), "navy").save(photo)
+    a = pdf_file(tmp_path, "A", 2, [[1, "甲", 1]])
+    b = pdf_file(tmp_path, "B", 3, [[1, "乙", 1], [2, "乙-子项", 2]])
+    win.dispatch([str(photo), str(a), str(b)], "pdf")
+    win.resize(360, 600)
+    view = win.pdf
+    view.folder.setText(str(tmp_path))
+    view.work.select(2)
+    chapter_mode(view)
+    assert "第 2、4 页" in view.split.hint.text()
+    view.choose_rows([1, 3])
+    view.delete()
+    assert not view.save_btn.isEnabled() and not view.split.adjust.isEnabled()
+    assert view.split.mode.currentText() == "按一级书签拆分"
+    view.undo()
+    assert view.split.options() == {"split_after": "1,3"}
+    assert view.save_btn.isEnabled() and win.width() == 360
+    view.bookmarks.click()
+    files = saved_files(win, app, view.save_btn)
+    assert len(files) == 3
+    for file, count, toc in zip(files, [1, 2, 3], [[], [[1, "甲", 1]], [[1, "乙", 1], [2, "乙-子项", 2]]], strict=True):
+        with fitz.open(file) as doc:
+            assert len(doc) == count and doc.get_toc() == toc
+
+
+def test_conversion_points_to_workspace_only_if_chapter_split_is_relevant(win, tmp_path):
+    src = manual(tmp_path)
+    home = win.home
+    home.open([str(src)])
+    home.target.setCurrentIndex(home.outputs.index("split"))
+    assert "一级书签" in home.msg.text() and home.split.mode.isHidden()
+    home.clear()
+    home.open([str(pdf_file(tmp_path, "Plain", 3, []))])
+    home.target.setCurrentIndex(home.outputs.index("split"))
+    assert "一级书签" not in home.msg.text()
