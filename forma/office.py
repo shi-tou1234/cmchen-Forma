@@ -260,7 +260,16 @@ def convert(p, k, target, o, out, progress, work):
         d.save(src)
         note = "保留基础文字结构，已过滤脚本和图片引用"
     elif k == "csv":
-        sheets.prepare_csv(read_text(p), src, o.get("csv_delimiter"))
+        auto = o.get("csv_auto_types", False)
+        require(type(auto) is bool and (not auto or target == "xlsx"), "请选择有效的 CSV 导入方式。")
+        if auto:
+            require(office(), "自动识别数字和日期需要 LibreOffice，也可以按文本导入。")
+            note = "已由 Calc 识别数字和日期，请核对前导零、长编号和日期"
+        literal = target == "xlsx" and not auto
+        sheets.prepare_csv(read_text(p), src, o.get("csv_delimiter"), literal=literal)
+        if literal:
+            progress(25)
+            return sheets.import_csv(src, out)
     else:
         shutil.copyfile(p, src)
     progress(25)
@@ -269,8 +278,6 @@ def convert(p, k, target, o, out, progress, work):
             d = Document(src if k == "docx" else run_lo(src, "docx", work))
         out(target).write_text(from_word(d, target), encoding="utf-8")
         return "正文和表格重排，不含嵌图、公式、页眉页脚"
-    if k == "csv" and target == "xlsx" and not office():
-        return sheets.import_csv(src, out)
     if k == "xlsx" and target == "csv":
         if "csv_sheets" in o or not office() or not sheets.visible_first(sheets.worksheet_info(src)):
             return sheets.export_csv(src, o.get("csv_sheets", 1), out, progress)

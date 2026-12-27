@@ -63,23 +63,22 @@ def visible_first(info):
 
 
 def import_csv(src, out):
+    """The canonical input from prepare_csv has already passed the Excel limits."""
     from openpyxl import Workbook
     from openpyxl.cell import WriteOnlyCell
 
     book = Workbook(write_only=True)
     sheet = book.create_sheet()
     with src.open(encoding="utf-8", newline="") as stream:
-        for i, values in enumerate(csv.reader(stream)):
-            require(i < MAX_ROWS and len(values) <= MAX_COLUMNS, "数据超过 Excel 行列上限")
+        for values in csv.reader(stream):
             row = []
             for value in values:
-                require(len(value) <= 32767, "单元格超过 Excel 文字上限")
                 cell = WriteOnlyCell(sheet, value=value)
                 cell.data_type = "s"
                 row.append(cell)
             sheet.append(row)
     book.save(out("xlsx"))
-    return "已按文本导入，保留前导零"
+    return "已按文本导入，保留前导零和公式原文"
 
 
 def csv_value(value):
@@ -196,13 +195,20 @@ def csv_rows(text, delimiter):
         yield from csv.reader(stream, delimiter=delimiter, strict=True)
 
 
-def prepare_csv(text, dest, delimiter):
+def prepare_csv(text, dest, delimiter, *, literal=False):
     """Normalise input for the downstream converter before publishing anything."""
     delimiter = csv_delimiter(text, delimiter)
     with dest.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.writer(stream)
         try:
-            for values in csv_rows(text, delimiter):
+            for number, values in enumerate(csv_rows(text, delimiter), 1):
+                if literal:
+                    # Check the full input before starting the write-only workbook.
+                    require(number <= MAX_ROWS and len(values) <= MAX_COLUMNS, "数据超过 Excel 行列上限")
+                    require(all(len(v) <= 32767 for v in values), "单元格超过 Excel 文字上限")
+                    writer.writerow(values)
+                    continue
+                # Calc can interpret leading operators. Protect them in its temporary CSV.
                 writer.writerow(
                     "'" + s
                     if s.lstrip().startswith(("=", "+", "@", "-"))
