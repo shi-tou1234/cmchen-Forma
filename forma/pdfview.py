@@ -149,7 +149,7 @@ class PDFView(QWidget):
         self.pages.model().rowsMoved.connect(lambda *args: QTimer.singleShot(0, self.selected))
         self.pages.itemSelectionChanged.connect(self.update_count)
         self.pick_more = btn("更多", self.show_selection_menu, "link")
-        self.pick_more.setToolTip("选中奇数页、偶数页或同一来源的页面")
+        self.pick_more.setToolTip("按奇偶、来源选页或调整页序")
         self.pick = row(btn("全选", self.pages.selectAll, "link"), None, btn("反选", self.invert, "link"), self.pick_more, g=3)
         left.addWidget(self.pick)
         self.page_range = QLineEdit()
@@ -407,18 +407,29 @@ class PDFView(QWidget):
         if not source:
             return
         dest.append(self.snapshot())
-        plan, current, selected = source.pop()
+        self.show_plan(*source.pop())
+
+    def show_plan(self, plan, current, selected):
         self.pages.blockSignals(True)
         self.pages.clear()
         for ref in plan:
             self.pages.addItem(self.entry(*ref))
-        self.pages.setCurrentRow(current)
-        self.pages.clearSelection()
+        self.pages.setCurrentRow(current, QItemSelectionModel.NoUpdate)
         for i in selected:
             self.pages.item(i).setSelected(True)
         self.pages.blockSignals(False)
         self.buttons()
         self.selected()
+
+    def reorder(self, plan):
+        if self.plan() == plan:
+            return
+        self.checkpoint()
+        # Moving a page must also move its selection, focus and pinned edits.
+        positions = {tuple(ref[:2]): i for i, ref in enumerate(plan)}
+        focus = self.pages.currentItem()
+        current = positions[tuple(focus.data(Qt.UserRole)[:2])] if focus else -1
+        self.show_plan(plan, current, [positions[ref] for ref in self.selection_refs()])
 
     def undo(self):
         self.restore(self.history, self.future)
@@ -543,8 +554,17 @@ class PDFView(QWidget):
             ))
         menu.addSeparator()
         menu.addAction("取消选择", self.pages.clearSelection)
+        menu.addSeparator()
+        menu.addAction("倒排选中页", self.reverse_selection).setEnabled(len(self.pages.selectedIndexes()) > 1)
         menu.exec(self.pick_more.mapToGlobal(self.pick_more.rect().bottomLeft()))
         menu.deleteLater()
+
+    def reverse_selection(self):
+        rows = sorted(idx.row() for idx in self.pages.selectedIndexes())
+        plan = self.plan()
+        for i, ref in zip(rows, [plan[j] for j in reversed(rows)]):
+            plan[i] = ref
+        self.reorder(plan)
 
     def select_range(self):
         pages = self.pages
@@ -588,7 +608,18 @@ class PDFView(QWidget):
 
     def move(self, d):
         ids = self.pages.selectedIndexes()
-        if len(ids) != 1:
+        if len(ids) > 1:
+            plan = self.plan()
+            rows = {idx.row() for idx in ids}
+            for i in sorted(rows, reverse=d > 0):
+                j = i + d
+                if 0 <= j < len(plan) and j not in rows:
+                    plan[i], plan[j] = plan[j], plan[i]
+                    rows.remove(i)
+                    rows.add(j)
+            self.reorder(plan)
+            return
+        if not ids:
             return
         i = ids[0].row()
         if 0 <= i + d < self.pages.count():
@@ -659,8 +690,9 @@ class PDFView(QWidget):
         self.range_bar.setVisible(total > 1)
         self.rotatebtn.setEnabled(bool(n))
         self.movebar.setVisible(total > 1)
-        self.up.setEnabled(n == 1 and selected[0].row() > 0)
-        self.down.setEnabled(n == 1 and selected[0].row() < total - 1)
+        rows = {idx.row() for idx in selected}
+        self.up.setEnabled(any(i > 0 and i - 1 not in rows for i in rows))
+        self.down.setEnabled(any(i + 1 < total and i + 1 not in rows for i in rows))
         self.removebtn.setVisible(total > 1)
         self.removebtn.setEnabled(0 < n < total)
         self.only.setVisible(total > 1)
