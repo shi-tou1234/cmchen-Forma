@@ -41,6 +41,8 @@ from .core import (
     ENGINES,
     IMAGE,
     MAX_PACK_FILES,
+    MAX_PAGES,
+    MAX_WORKSPACE_PAGES,
     PDF_EXPORTS,
     PDF_INPUTS,
     RASTER,
@@ -281,6 +283,11 @@ class Cover(QLabel):
 
 def multipage_tiff(item):
     return item["kind"] == "tiff" and item.get("animated", False)
+
+
+def minimum_pages(items):
+    # Locked PDFs contribute at least one page until the worker checks the real count.
+    return sum(item.get("count") or 1 for item in items)
 
 
 class Convert(QWidget):
@@ -649,6 +656,8 @@ class Convert(QWidget):
             info = k.upper()
             if item.get("locked"):
                 info = "有密码"
+            elif k == "tiff" and item.get("count", 0) > MAX_PAGES:
+                info = f"超过 {MAX_PAGES} 页"
             elif item.get("count"):
                 info = f"{item['count']} 页"
             elif item.get("dims"):
@@ -763,7 +772,9 @@ class Convert(QWidget):
         self.clearbtn.setText("移出文件" if total == 1 else "清空列表")
         has_scan = any(map(multipage_tiff, active))
         arrange = kinds <= PDF_INPUTS and ("pdf" in kinds or t == "merge" or (has_scan and t == "pdf"))
+        page_count = minimum_pages(active) if arrange else 0
         self.inspectbtn.setVisible(arrange or n == 1)
+        self.inspectbtn.setEnabled(page_count <= MAX_WORKSPACE_PAGES)
         self.password.setPlaceholderText("输入打开密码" if n == 1 else "输入这些 PDF 共用的密码")
         inspect = "编辑第一页" if has_scan else "编辑图片" if imgs else "预览文档"
         self.inspectbtn.setText("整理 PDF 页面" if arrange else inspect)
@@ -818,8 +829,17 @@ class Convert(QWidget):
         if t in ("pdf", "png", "jpg") and kinds <= set(COM_APPS["ms"]):
             engines = {ENGINES[key] for k in kinds if (key := renderer(k, self.host.engine))}
             msg = "  ·  ".join(filter(None, (msg, " / ".join(sorted(engines)))))
-        if pdfout and has_scan:
-            msg += "多页 TIFF 将保留全部页面。"
+        if t == "merge" and page_count > MAX_PAGES:
+            msg = f"合并后超过 {MAX_PAGES} 页，请减少所选文件或分别保存。"
+            self.start.setEnabled(False)
+        elif (pdfout or t == "frames") and any((i.get("count") or 0) > MAX_PAGES for i in active):
+            msg = f"单份文件最多处理 {MAX_PAGES} 页，请先拆小或移出超限文件。"
+            self.start.setEnabled(False)
+        else:
+            if pdfout and has_scan:
+                msg += "多页 TIFF 将保留全部页面。"
+            if page_count > MAX_WORKSPACE_PAGES:
+                msg += f"整理 PDF 最多 {MAX_WORKSPACE_PAGES} 页，请用转换页直接保存。"
         self.msg.setText(msg)
         self.msg.setVisible(bool(msg))
         warnings = []
@@ -926,6 +946,8 @@ class Convert(QWidget):
         if len(active) == 1 and item["kind"] in IMAGE and not scan_pdf:
             self.host.import_paths([item["path"]], "image")
         elif all(it["kind"] in PDF_INPUTS for it in active):
+            if minimum_pages(active) > MAX_WORKSPACE_PAGES:
+                return self.host.message(f"整理 PDF 最多 {MAX_WORKSPACE_PAGES} 页，请减少所选文件或直接转换。")
             self.host.import_paths([it["path"] for it in active], "pdf", True, self.password.text())
         else:
             preview(self, item["path"])

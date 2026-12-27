@@ -126,9 +126,8 @@ def probe(paths, opts, work, progress):
                     if not mode and k == "tiff" and item["animated"]:
                         from .images import tiff_count
 
-                        count = tiff_count(header)
-                        if count <= MAX_PAGES:
-                            item["count"] = count
+                        # MAX_PAGES + 1 is a lower bound. Don't scan the rest of a huge file.
+                        item["count"] = tiff_count(header)
             if cover and (item.get("dims") or k == "svg"):
                 save_cover(work, path, k)
             if mode == "compare" and k in IMAGE:

@@ -39,7 +39,7 @@ def test_convert_each_tiff_page_to_numbered_png_or_only_the_first(tmp_path):
     assert src.read_bytes() == original
 
 
-def test_per_page_conversion_limit_does_not_publish_a_partial_scan(tmp_path):
+def test_per_page_conversion_limit_does_not_publish_a_partial_scan(win, app, tmp_path):
     src = tmp_path / "过长.tif"
     frame = Image.new("1", (2, 3))
     frame.save(src, save_all=True, append_images=[frame] * MAX_PAGES)
@@ -48,6 +48,33 @@ def test_per_page_conversion_limit_does_not_publish_a_partial_scan(tmp_path):
     with pytest.raises(ValueError, match="2000 页"):
         run(dict(paths=[src], target="pdf", folder=str(tmp_path), name="合并"))
     assert list(tmp_path.iterdir()) == [src]
+    home = win.home
+    home.open([str(src)])
+    assert "超过 2000 页" in home.file_desc.text()
+    for target in ("pdf", "frames"):
+        home.target.setCurrentIndex(home.outputs.index(target))
+        assert not home.start.isEnabled() and "2000 页" in home.msg.text()
+    home.target.setCurrentIndex(home.outputs.index("png"))
+    assert home.start.isEnabled() and "只取第一页" in home.hint.text()
+
+
+def test_merge_and_individual_file_limits_use_separate_page_counts(win, app):
+    home = win.home
+    home.loaded({"items": [
+        dict(path="A.tif", kind="tiff", animated=True, count=1001, bytes=3000),
+        dict(path="B.tif", kind="tiff", animated=True, count=1000, bytes=3000),
+    ]})
+    home.target.setCurrentIndex(home.outputs.index("merge"))
+    assert not home.start.isEnabled() and "2000 页" in home.msg.text()
+    home.target.setCurrentIndex(home.outputs.index("pdf"))
+    assert home.start.isEnabled() and "全部页面" in home.msg.text()
+    assert not home.inspectbtn.isEnabled() and "500 页" in home.msg.text()
+    home.table.selectRow(0)
+    assert home.start.isEnabled() and not home.inspectbtn.isEnabled()
+    home.inspect(0)
+    assert win.reader is None and "500 页" in win.notice_label.text()
+    home.target.setCurrentIndex(home.outputs.index("png"))
+    assert home.inspectbtn.isEnabled() and "第一页" in home.inspectbtn.text()
 
 
 def test_tiff_choices_show_page_count_and_warn_about_a_single_page(win, app, tmp_path):
