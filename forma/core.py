@@ -51,6 +51,7 @@ LABEL = {
     "webp": "WebP 图片",
     "gif": "GIF 图片",
     "ico": "图标 (.ico)",
+    "forma": "图层工程 (.forma)",
     "images": "提取文档中的图片",
     "frames": "每帧存为一张图片",
     "split": "拆分 PDF",
@@ -84,6 +85,7 @@ def destination(k, kinds):
 
 
 MAX_SIZE = 512 * 1024**2
+INVALID_PROJECT = "图层工程损坏或内容不完整，请尝试打开另一份副本。"
 MAX_PIXELS = 60_000_000
 MAX_PAGES = 2000
 MAX_WORKSPACE_PAGES = 500
@@ -95,6 +97,11 @@ MAX_FILENAME_UNITS = 255
 
 def label(k):
     return LABEL.get(k, k.upper())
+
+
+def has_project_suffix(path):
+    """Hint for routing and error messages. The worker identifies the container independently."""
+    return Path(path).suffix.lower() == ".forma"
 
 
 def require(ok, why):
@@ -303,10 +310,16 @@ def decode_text(data, *, partial=False):
 
 
 def inspect_zip(p):
+    from .project import MANIFEST, inspect_archive
+
     with zipfile.ZipFile(p) as z:
         names = set()
         total = 0
         require(len(z.filelist) <= 10000, "文档含过多压缩项")
+        members = z.namelist()
+        if MANIFEST in members and "layers/00.rgba" in members:
+            inspect_archive(z)
+            return "forma"
         for info in z.infolist():
             s = info.filename.replace("\\", "/").lower()
             total += info.file_size
@@ -387,7 +400,7 @@ def inspect_zip(p):
             for k, s in [("odt", "text"), ("ods", "spreadsheet"), ("odp", "presentation")]:
                 if mime == "application/vnd.oasis.opendocument." + s:
                     return k
-    raise ValueError("无法识别的 Office 文档包")
+    raise ValueError(INVALID_PROJECT if has_project_suffix(p) else "无法识别的 Office 文档包")
 
 
 def binary_kind(p):
@@ -398,7 +411,10 @@ def binary_kind(p):
     if b.startswith(b"%PDF-"):
         return "pdf"
     if b.startswith(b"PK\x03\x04"):
-        return inspect_zip(p)
+        try:
+            return inspect_zip(p)
+        except zipfile.BadZipFile as error:
+            raise ValueError(INVALID_PROJECT if has_project_suffix(p) else "文档包损坏或内容不完整。") from error
     if b.startswith(olefile.MAGIC):
         with olefile.OleFileIO(str(p)) as db:
             require(
@@ -476,6 +492,7 @@ def detect(p):
     if re.search(r"<svg(?:\s|>)", s[:4096], re.I):
         require(ET.fromstring(s).tag.split("}")[-1] == "svg", "SVG 结构不正确")
         return "svg"
+    require(ext != "forma", INVALID_PROJECT)
     if re.search(r"^\s*(?:<!doctype html|<html\b|<head\b|<body\b|<p\b|<h[1-6]\b|<table\b)", s, re.I):
         return "html"
     if ext in ("md", "markdown") or re.search(r"^#{1,6} ", s, re.M):

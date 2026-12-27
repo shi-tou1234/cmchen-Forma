@@ -131,7 +131,23 @@ def probe(paths, opts, work, progress):
             if opts.get("pdf_only"):
                 require(k == "pdf", "此文件已不是 PDF，请检查所在目录。")
             if opts.get("image_only"):
+                require(k != "forma", "请单独打开图层工程。要叠加图片，可先把工程保存为 PNG。")
                 require(k in IMAGE, "此文件已不是图片，请检查所在目录。")
+            if opts.get("project_only"):
+                require(k == "forma", "此文件已不是图层工程，请检查所在目录。")
+            if k == "forma":
+                from .project import unpack
+
+                require(mode == "image" and len(paths) == 1, "请在「编辑图片」中单独打开 Forma 图层工程。")
+                try:
+                    item = source_info(path, k)
+                    info = unpack(path, work / "layers.rgba", progress)
+                    current = source_info(path, k)
+                except FileNotFoundError as error:
+                    raise ValueError("图层工程已移动或不存在，请检查所在目录。") from error
+                require(current == item, "图层工程已变更，请重新打开。")
+                item.update(project=info, dims=[info["width"], info["height"]])
+                return {"items": [item]}
             item = source_info(path, k)
             if not mode and k == "xlsx":
                 from .sheets import worksheet_info
@@ -271,7 +287,7 @@ def execute(job, work, progress=lambda n: None):
     if target == "probe":
         if o.get("text_only") or o.get("csv_only"):
             return text_preview(paths, o, job.get("mtimes"))
-        for flag, name in (("pdf_only", "PDF"), ("image_only", "图片")):
+        for flag, name in (("pdf_only", "PDF"), ("image_only", "图片"), ("project_only", "图层工程")):
             if o.get(flag):
                 require(all(p.is_file() for p in paths), f"{name} 已移动或不存在，请检查所在目录。")
     if job.get("mtimes"):
@@ -287,7 +303,14 @@ def execute(job, work, progress=lambda n: None):
         return file
 
     note = ""
-    if target == "rename":
+    if target == "forma":
+        from .project import pack
+
+        require(len(paths) == 1, "一次保存一份图层工程。")
+        info = o.get("project")
+        pack(paths[0], info, out("forma"), progress)
+        note = f"已保存 {len(info['layers'])} 个图层，可继续编辑。"
+    elif target == "rename":
         import shutil
 
         names = o.get("names", [job["name"]])

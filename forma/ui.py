@@ -50,6 +50,7 @@ from .core import (
     TESS,
     choices,
     destination,
+    has_project_suffix,
     label,
     local,
     office,
@@ -1250,6 +1251,8 @@ class Tasks(QWidget):
         self.undo_btn.setVisible(bool(self.undo_rows))
         count = sum(len(r["paths"]) for r in good)
         self.zipbtn.setText(f"打包 {count} 项" if self.width() < 500 else f"打包 {count} 个文件为 ZIP")
+        project = count == 1 and has_project_suffix(good[0]["paths"][0])
+        self.previewbtn.setText("继续编辑" if project else "预览")
         self.previewbtn.setEnabled(len(good) == 1 and not good[0]["paths"][0].lower().endswith(".zip"))
         self.folderbtn.setEnabled(len(good) == 1)
         self.zipbtn.setEnabled(bool(good))
@@ -1415,6 +1418,8 @@ class Tasks(QWidget):
             if not ok:
                 return
             path = next(p for p in paths if Path(p).name == name)
+        if has_project_suffix(path):
+            return self.host.import_paths([path], "image", project_only=True)
         if not Path(path).exists() and Path(path).suffix.lower() != ".pdf":
             return warn(self, "文件已移动或不存在")
         preview(self, path, r.get("job", {}).get("options", {}).get("newpw", ""), series=series)
@@ -1702,7 +1707,7 @@ class Window(QMainWindow):
         if self.dir.text().strip():
             old = self.default()
             self.settings.setValue("folder", self.dir.text())
-            for page in (self.home, self.docs, self.pdf):
+            for page in (self.home, self.docs, self.pdf, self.editor.project_save):
                 if page.folder.text() == old:
                     page.folder.setText(self.dir.text())
             self.message("已更改默认位置，单独指定过的保存位置保持不变。")
@@ -1748,7 +1753,7 @@ class Window(QMainWindow):
         self.idle.setText(
             [
                 "Ctrl + O  添加文件     ·     Ctrl + S  保存副本",
-                "Ctrl + Z  撤销     ·     Ctrl + Y  重做     ·     Ctrl + S  保存",
+                self.editor.shortcuts(),
                 "Ctrl + R  旋转     ·     Ctrl + Z  撤销     ·     Ctrl + S  保存",
                 "Ctrl + O  添加文档     ·     Ctrl + S  保存副本",
                 "按住 Ctrl 或 Shift 可选择多项",
@@ -1784,7 +1789,7 @@ class Window(QMainWindow):
         w.original_title = title
         return w
 
-    def read_files(self, page, paths, action=None, replace=False, pw=""):
+    def read_files(self, page, paths, action=None, replace=False, pw="", *, project_only=False):
         if self.reader:
             self.message("正在读取上一批文件。", "取消读取", self.reader.stop.set, timeout=0)
             return
@@ -1793,6 +1798,8 @@ class Window(QMainWindow):
             pw = page.pw
         files = paths[:1] if mode == "image" else paths
         options = {"cover": not mode, "view": mode, "pw": pw}
+        if project_only:
+            options["project_only"] = True
         if mode == "pdf":
             options["remaining"] = page.remaining(replace)
         task = Worker(
@@ -2002,7 +2009,8 @@ class Window(QMainWindow):
         docs = "*.doc *.docx *.odt *.rtf *.txt *.md *.markdown *.htm *.html"
         office_docs = f"办公文档 ({docs} *.xls *.xlsx *.ods *.csv *.ppt *.pptx *.odp)"
         filters = {
-            "image": photos,
+            "image": f"图片和图层工程 ({image_types} *.forma)",
+            "overlay": photos,
             "compress": photos,
             "pdf": f"PDF 和图片 (*.pdf {image_types})",
             "merge": f"PDF 和图片 (*.pdf {image_types})",
@@ -2033,16 +2041,25 @@ class Window(QMainWindow):
         if paths:
             self.import_paths(paths, mode, replace)
 
-    def import_paths(self, paths, mode, replace=False, pw=""):
+    def import_page(self, paths, mode):
+        if any(map(has_project_suffix, paths)):
+            if len(paths) != 1:
+                self.message("请单独打开一份图层工程。")
+                return None
+            mode = "image"
         self.goto(["convert", "image", "pdf", "doc"].index(mode))
-        self.read_files(self.stack.currentWidget(), paths, replace=replace, pw=pw)
+        return self.stack.currentWidget()
+
+    def import_paths(self, paths, mode, replace=False, pw="", *, project_only=False):
+        if page := self.import_page(paths, mode):
+            self.read_files(page, paths, replace=replace, pw=pw, project_only=project_only)
 
     def dispatch(self, paths, mode, replace=False):
-        self.goto(["convert", "image", "pdf", "doc"].index(mode))
-        if mode == "pdf":
+        page = self.import_page(paths, mode)
+        if page is self.pdf:
             self.pdf.open(paths, replace)
-        else:
-            self.stack.currentWidget().open(paths)
+        elif page is not None:
+            page.open(paths)
 
     def mark(self, active):
         page = self.stack.currentWidget()
@@ -2084,19 +2101,21 @@ class Window(QMainWindow):
             before=sum(i["bytes"] for i in items),
         )
 
-    def enqueue(self, jobs, saved=None):
+    def enqueue(self, jobs, saved=None, *, queue_key=None):
         try:
             for j in jobs:
                 safe_name(j["name"])
                 if not Path(j["folder"]).is_absolute():
                     raise ValueError("请设置完整的输出目录")
                 local(j["folder"])
-        except Exception as e:
-            return warn(self, e)
-        pending = [r["job"] for r in self.tasks.rows if r["state"] in ("等待中", "转换中")]
+        except (OSError, ValueError, RuntimeError) as e:
+            self.message("未能添加任务 · " + str(e))
+            return False
+        # Keep editor revisions in memory only. Most jobs are their own key.
+        pending = [r["queue_key"] for r in self.tasks.rows if r["state"] in ("等待中", "转换中")]
         count = len(jobs)
         if pending:
-            jobs = [job for job in jobs if job not in pending]
+            jobs = [job for job in jobs if (job if queue_key is None else queue_key) not in pending]
             if not jobs:
                 self.message("相同的文件正在处理，未重复添加。", "查看进度", lambda: self.goto(4))
                 return False
@@ -2110,6 +2129,7 @@ class Window(QMainWindow):
             self.tasks.add(
                 dict(
                     job=j,
+                    queue_key=j if queue_key is None else queue_key,
                     batch=batch,
                     saved=saved,
                     title=title,
@@ -2150,11 +2170,14 @@ class Window(QMainWindow):
 
         def show_quality(i):
             qual.setVisible(RASTER[i] in ("jpg", "webp", "avif", "heic", "heif"))
-            hint.setText(
+            note = (
                 "透明部分会变白。选择 PNG 可保留透明背景。"
                 if RASTER[i] in ("jpg", "bmp") and im.getextrema()[3][0] < 255
                 else "只保存画面中可见的内容，原图会保留。"
             )
+            if self.editor.project_mode:
+                note += "如需保存图层改动，请用「保存图层工程」。"
+            hint.setText(note)
 
         fmt.currentIndexChanged.connect(show_quality)
         show_quality(0)
@@ -2162,7 +2185,7 @@ class Window(QMainWindow):
         state = self.editor.state()
 
         def mark_saved():
-            if self.editor.state() == state:
+            if not self.editor.project_mode and self.editor.state() == state:
                 self.editor.saved = state
 
         if not dialog.exec():
@@ -2194,7 +2217,7 @@ class Window(QMainWindow):
         if self.tasks.running or any(r["state"] == "等待中" for r in self.tasks.rows):
             issues.append("还有任务正在处理，关闭会取消任务。")
         if self.editor.dirty():
-            issues.append("图片改动尚未保存。")
+            issues.append(self.editor.unsaved_message())
         if self.pdf.dirty():
             issues.append("PDF 改动尚未保存。")
         if issues and not self.confirm("\n".join(issues) + "\n确定关闭吗？"):

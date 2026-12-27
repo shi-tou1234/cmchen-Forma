@@ -97,6 +97,28 @@ def check_text(root):
     print("Text parts, CRLF, Unicode, cross-part search and next match OK", flush=True)
 
 
+def check_project(root):
+    info = dict(
+        version=1, width=4, height=2, active=1, tones=[1, 22, 0, -4, 0, 8, 0, 7, 0],
+        layers=[
+            dict(name="底图", visible=True, opacity=100),
+            dict(name="内部批注", visible=False, opacity=62),
+        ],
+    )
+    raw = root / "工程像素.rgba"
+    planes = [bytes(range(32)), bytes([120, 40, 90, 0]) * 8]
+    raw.write_bytes(b"".join(planes))
+    job = dict(paths=[raw], target="forma", name="可继续编辑", folder=str(root), options=dict(project=info))
+    saved = run(job)
+    (path,) = saved["paths"]
+    assert Path(path).name == "可继续编辑.forma"
+    raw.unlink()
+    reopened = run(dict(paths=[path], target="probe", options=dict(view="image", project_only=True)))
+    assert reopened["items"][0]["project"] == info
+    assert [im.tobytes() for im in reopened["layers"]] == planes
+    print("Layer project, hidden pixels and adjustments OK", flush=True)
+
+
 def check_tiff(root):
     source = root / "双页扫描.tif"
     pages = [Image.new("1", (96, 144), fill) for fill in (0, 1)]
@@ -212,6 +234,7 @@ def check(exe, root):
         with Image.open(convert(src, t)) as im:
             im.load()
     check_text(root)
+    check_project(root)
     check_tiff(root)
     check_sheets(root)
     check_slide_text(root)

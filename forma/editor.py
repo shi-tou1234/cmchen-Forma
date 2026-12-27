@@ -1,6 +1,6 @@
 """Non-destructive layer settings with copy-on-write pixel history."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from io import BytesIO
 from pathlib import Path
 
@@ -36,6 +36,8 @@ from PySide6.QtWidgets import (
 
 from .images import edit
 from .motion import Check, Counter, transition
+from .project import CANVAS_LIMIT, canvas_fits
+from .projectoptions import ProjectOptions
 from .widgets import (
     Panes,
     box,
@@ -58,6 +60,8 @@ class Layer:
     name: str
     visible: bool = True
     opacity: int = 100
+    # Retain revision identity in save callbacks without retaining old pixel buffers.
+    revision: object = field(default_factory=object, init=False, repr=False, compare=False)
 
 
 def flatten(layers, limit=0):
@@ -228,7 +232,9 @@ class Editor(QWidget):
         super().__init__()
         self.host = host
         self.layers = []
+        self.original = None
         self.saved = None
+        self.project_mode = False
         self.tones = (0,) * 9
         self.adjusting = False
         self.undo = []
@@ -283,6 +289,9 @@ class Editor(QWidget):
         self.view.setMinimumWidth(230)
         self.back = btn("撤销", self.go_back, pic="undo")
         self.forward = btn("重做", self.go_forward, pic="redo")
+        undo_key, redo_key = "Ctrl+Z", "Ctrl+Y"
+        self.back.setToolTip("撤销 · " + undo_key)
+        self.forward.setToolTip("重做 · " + redo_key)
         center.addWidget(row(self.back, self.forward, None, self.compare))
         center.addWidget(self.view, 1)
         self.hint = lbl("", "muted", True)
@@ -390,6 +399,13 @@ class Editor(QWidget):
         tone.addWidget(self.tone_actions)
         fold(props, "调色和滤镜", controls)
         self.layers_button = fold(props, "图层", layers)
+        self.project_save = ProjectOptions(self)
+        self.project_button = fold(props, "保存图层工程", self.project_save)
+        self.project_button.clicked.connect(self.project_save.scroll_to_save)
+        image_key, project_key = "Ctrl+S", "Ctrl+Shift+S"
+        self.image_hint = image_key.replace("+", " + ") + "  保存图片"
+        self.project_hint = project_key.replace("+", " + ") + "  保存工程"
+        self.project_button.setToolTip("保存为 .forma，稍后继续编辑 · " + project_key)
         self.pick_bg = btn("去纯色背景…", lambda: self.set_tool("pick"))
         props.addWidget(self.pick_bg)
         self.meta_btn = btn("查看拍摄信息", self.exif, "link")
@@ -398,12 +414,19 @@ class Editor(QWidget):
         self.properties = scroll(right, 267)
         self.work.add(self.properties, 267)
         lay.addWidget(self.work, 1)
-        self.empty = host.drop("打开要编辑的图片", "裁剪、调色、添加文字或水印，导出为新图片。", "image")
+        self.empty = host.drop(
+            "打开图片或图层工程", "裁剪、调色或添加水印，也可以打开 .forma 工程继续编辑。", "image"
+        )
         lay.addWidget(self.empty, 1)
         self.work.hide()
         self.export.hide()
         self.set_tool("brush")
-        for key, fn in [("Ctrl+Z", self.go_back), ("Ctrl+Y", self.go_forward), ("Ctrl+S", self.save)]:
+        for key, fn in [
+            (undo_key, self.go_back),
+            (redo_key, self.go_forward),
+            (image_key, self.save),
+            (project_key, self.project_save.reveal),
+        ]:
             sh = QShortcut(QKeySequence(key), self)
             sh.setContext(Qt.WidgetWithChildrenShortcut)
             sh.activated.connect(fn)
@@ -414,7 +437,7 @@ class Editor(QWidget):
 
     def state(self):
         return (
-            tuple(id(l) for l in self.layers),
+            tuple(layer.revision for layer in self.layers),
             self.filter.currentIndex(),
             tuple(s.value() for s in self.sliders),
         )
@@ -422,11 +445,16 @@ class Editor(QWidget):
     def dirty(self):
         return bool(self.layers and self.saved != self.state())
 
+    def unsaved_message(self):
+        return "图层工程的改动尚未保存。" if self.project_mode else "图片改动尚未保存。"
+
     def open(self, paths, result=None):
-        if self.dirty() and not self.host.confirm("当前图片还没保存，放弃更改并打开另一张吗？"):
-            return
         r = result or probe(self, [paths[0]], "image")
         if not r:
+            return
+        if len(paths) > 1 and r["items"][0].get("project"):
+            return self.host.message("请单独打开一份图层工程。")
+        if self.dirty() and not self.host.confirm(self.unsaved_message() + "放弃更改并打开另一个文件吗？"):
             return
         transition(self, -6)
         self.work.select(1)
@@ -434,18 +462,33 @@ class Editor(QWidget):
         self.source = paths[0]
         self.cut_btn.setEnabled(False)
         self.tolerance.setValue(25)
-        self.original = Image.open(BytesIO(r["previews"]["image"])).convert("RGBA")
-        self.animated = r["items"][0].get("animated", False)
-        self.first_frame = "第一页" if r["items"][0]["kind"] == "tiff" else "第一帧"
-        self.meta = r["items"][0]["meta"]
+        item = r["items"][0]
+        project = item.get("project")
+        self.project_mode = bool(project)
+        self.compare.setDown(False)
+        self.compare.setText("按住看初稿" if project else "按住看原图")
+        self.compare.setToolTip("与打开工程时的画面对比" if project else "与原图对比")
+        if project:
+            self.layers = [
+                Layer(im, **settings) for im, settings in zip(r["layers"], project["layers"], strict=True)
+            ]
+            self.index = project["active"]
+            self.original = None  # The saved composite becomes the comparison image on first render.
+            self.restore_tones(tuple(project["tones"]))
+        else:
+            self.original = Image.open(BytesIO(r["previews"]["image"])).convert("RGBA")
+            self.layers = [Layer(self.original, "原图")]
+            self.index = 0
+            self.restore_tones((0,) * 9)
+        self.animated = item.get("animated", False)
+        self.first_frame = "第一页" if item["kind"] == "tiff" else "第一帧"
+        self.meta = item.get("meta", {})
         self.meta_btn.setVisible(bool(self.meta))
         self.openbtn.show()
-        self.layers_button.setChecked(False)
-        self.layers = [Layer(self.original, "原图")]
-        self.index = 0
+        self.layers_button.setChecked(bool(project))
+        self.project_save.reset(self.source)
         self.undo.clear()
         self.redo.clear()
-        self.restore_tones((0,) * 9)
         self.set_tool("brush")
         self.saved = self.state()
         self.empty.hide()
@@ -457,9 +500,8 @@ class Editor(QWidget):
             self.overlay(paths[1:])
 
     def check(self, dims, n):
-        w, h = dims
-        if w * h > 24_000_000 or w * h * n > 80_000_000 or n > 40 or max(w, h) > 30000:
-            warn(self, "编辑画布上限 2400 万像素、40 层，所有图层合计最多 8000 万像素")
+        if not canvas_fits(dims, n):
+            warn(self, CANVAS_LIMIT)
             return False
         return True
 
@@ -548,6 +590,13 @@ class Editor(QWidget):
         self.layer_actions()
         self.busy = False
 
+    def shortcuts(self):
+        if not self.layers:
+            return "也可以把文件拖入窗口"
+        if not self.export.isEnabled():
+            return self.project_hint
+        return self.image_hint + "     ·     " + self.project_hint
+
     def layer_actions(self):
         self.deletebtn.setVisible(len(self.layers) > 1)
         self.raisebtn.setVisible(len(self.layers) > 1)
@@ -557,6 +606,9 @@ class Editor(QWidget):
         visible = any(layer.visible and layer.opacity for layer in self.layers)
         self.export.setEnabled(visible)
         self.export.setText("保存图片" if visible else "没有可见图层")
+        if self.host.stack.currentWidget() is self:
+            self.host.idle.setText(self.shortcuts())
+        self.project_save.refresh()
 
     def toggle(self, item):
         if self.busy:
@@ -581,9 +633,9 @@ class Editor(QWidget):
             )
 
     def overlay(self, paths=None):
-        paths = paths or self.host.files("image")
+        paths = paths or self.host.files("overlay")
         for path in paths:
-            d = probe(self, [path], "image")
+            d = probe(self, [path], "image", image_only=True, on_error=self.host.message)
             if not d:
                 continue
             im = Image.open(BytesIO(d["previews"]["image"])).convert("RGBA")
@@ -928,6 +980,8 @@ class Editor(QWidget):
         else:
             self.preview_base = None
             image = self.composite()
+        if self.original is None:
+            self.original = image
         self.view.display(image, self.layers[0].im.size)
 
     def save(self):
