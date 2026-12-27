@@ -411,6 +411,32 @@ def test_photo_and_pdf_share_page_budget_and_rotated_preview(tmp_path):
     assert pix.width < pix.height and pix.width > 700
 
 
+@pytest.mark.parametrize("photo", [False, True])
+def test_page_preview_rejects_a_source_changed_since_import(win, app, tmp_path, photo):
+    from PIL import Image
+
+    intro = document(tmp_path, "首页", ["Intro"])
+    if photo:
+        src = tmp_path / "附件.png"
+        src.write_bytes(scan_image())
+    else:
+        src = document(tmp_path, "附件", ["Original"])
+    win.dispatch([str(intro), str(src)], "pdf")
+    view = win.pdf
+    if photo:
+        Image.new("RGB", (320, 240), "red").save(src)
+    else:
+        document(tmp_path, "替换", ["Replacement"]).replace(src)
+    view.pages.setCurrentRow(1)
+    wait_for(app, lambda: "正在" not in view.preview_msg.text())
+    assert "已变更" in view.preview_msg.text()
+    view.scale(1.25)
+    assert "已变更" in view.preview_msg.text() and view.sheet.isHidden()
+    view.pages.setCurrentRow(0)
+    wait_for(app, lambda: "正在" not in view.preview_msg.text())
+    assert "预览" in view.preview_msg.text() and not view.sheet.isHidden()
+
+
 def test_send_mixed_selection_to_workspace_without_a_temporary_export(win, app, tmp_path):
     from PySide6.QtWidgets import QTableWidgetSelectionRange
 

@@ -116,6 +116,7 @@ class PDFView(QWidget):
         self.ink = []
         self.marked_pages = set()
         self.cached = None
+        self.preview_error = None
         self.zoom = 1
         lay = box(self)
         self.count = Counter()
@@ -509,6 +510,7 @@ class PDFView(QWidget):
             self.thumbs = {}
             self.marked_pages.clear()
             self.cached = None
+            self.preview_error = None
             self.display_key = None
             self.baseline = None
             self.name.setText(Path(paths[0]).stem + "-整理")
@@ -825,6 +827,7 @@ class PDFView(QWidget):
         task = Worker(
             dict(
                 paths=[str(self.paths[i])],
+                mtimes=[self.items[i]["mtime"]],
                 target="probe",
                 options=dict(view="page", page=j, pw=self.pw, rotation=r, changes=opts),
             ),
@@ -832,6 +835,7 @@ class PDFView(QWidget):
         )
         self.loading = task
         generation = self.thumbs
+        self.preview_error = None
         self.preview_msg.setText("正在更新预览…")
 
         def done():
@@ -843,9 +847,9 @@ class PDFView(QWidget):
                 pm.loadFromData(task.result["previews"]["image"])
                 self.cached = (key, pm)
                 transition(self.sc.viewport())
-                self.draw_page()
             else:
-                self.preview_msg.setText(task.error[:48] or "预览未完成")
+                self.preview_error = key, task.error[:48] or "预览未完成"
+            self.draw_page()
 
         task.finished.connect(done)
         task.start()
@@ -859,6 +863,11 @@ class PDFView(QWidget):
         if previous and previous[:3] != key[:3]:
             transition(self.sc.viewport(), -6 if key[:2] > previous[:2] else 6)
         self.display_key = key
+        if self.preview_error and self.preview_error[0] == key:
+            self.sheet.hide()
+            self.preview_msg.setText(self.preview_error[1])
+            return
+        self.sheet.show()
         if self.cached and self.cached[0] == key:
             pm = self.cached[1]
             self.preview_msg.setText("当前页预览" if self.zoom == 1 else f"预览 · {self.zoom:.0%}")
