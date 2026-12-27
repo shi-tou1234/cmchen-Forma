@@ -56,12 +56,35 @@ def test_tiff_choices_show_page_count_and_warn_about_a_single_page(win, app, tmp
     home.open([str(src)])
     assert "3 页" in home.file_desc.text()
     home.target.setCurrentIndex(home.outputs.index("png"))
-    assert "只取第一页" in home.hint.text()
+    assert "只取第一页" in home.hint.text() and "第一页" in home.inspectbtn.text()
     home.target.setCurrentIndex(home.outputs.index("frames"))
     assert home.hint.isHidden()
     home.folder.setText(str(tmp_path))
     outputs = saved_files(win, app, home.start)
     assert [p.name for p in outputs] == [f"扫描件-{n:04}.png" for n in range(1, 4)]
+
+
+def test_default_tiff_action_opens_all_pages_without_changing_photo_editing(win, app, tmp_path):
+    home = win.home
+    src = scans(tmp_path)
+    home.open([str(src)])
+    assert home.target.currentData() == "pdf" and "整理 PDF" in home.inspectbtn.text()
+    home.inspectbtn.click()
+    wait_for(app, lambda: win.reader is None)
+    assert win.stack.currentWidget() is win.pdf and win.pdf.pages.count() == 3
+    assert not win.tasks.rows
+    win.goto(0)
+    home.target.setCurrentIndex(home.outputs.index("jpg"))
+    home.inspectbtn.click()
+    wait_for(app, lambda: win.reader is None)
+    assert win.stack.currentWidget() is win.editor
+    assert win.editor.original.size == (120, 80) and "仅编辑第一页" in win.editor.info.text()
+    win.goto(0)
+    home.clear()
+    one = scans(tmp_path, "单张", ("white",))
+    home.open([str(one)])
+    assert home.inspectbtn.text() == "编辑图片"
+    assert home.target.currentData() != "pdf" and "第一页" not in home.hint.text()
 
 
 def test_tiff_to_pdf_keeps_each_sheet_at_the_requested_scale(win, app, tmp_path):

@@ -279,6 +279,10 @@ class Cover(QLabel):
         self.fit()
 
 
+def multipage_tiff(item):
+    return item["kind"] == "tiff" and item.get("animated", False)
+
+
 class Convert(QWidget):
     def __init__(self, host, docs=False):
         super().__init__()
@@ -720,6 +724,8 @@ class Convert(QWidget):
                 default = "jpg"
             elif len(kinds) == 1 and kinds[0] == "gif":
                 default = "gif"
+            elif len(active) == 1 and multipage_tiff(active[0]):
+                default = "pdf"
             elif kinds == ["pdf"]:
                 default = "docx"
         if self.outputs:
@@ -755,10 +761,12 @@ class Convert(QWidget):
         self.removebtn.setVisible(subset)
         self.clearbtn.setVisible(not subset)
         self.clearbtn.setText("移出文件" if total == 1 else "清空列表")
-        arrange = kinds <= PDF_INPUTS and ("pdf" in kinds or t == "merge")
+        has_scan = any(map(multipage_tiff, active))
+        arrange = kinds <= PDF_INPUTS and ("pdf" in kinds or t == "merge" or (has_scan and t == "pdf"))
         self.inspectbtn.setVisible(arrange or n == 1)
         self.password.setPlaceholderText("输入打开密码" if n == 1 else "输入这些 PDF 共用的密码")
-        self.inspectbtn.setText("整理 PDF 页面" if arrange else "编辑图片" if imgs else "预览文档")
+        inspect = "编辑第一页" if has_scan else "编辑图片" if imgs else "预览文档"
+        self.inspectbtn.setText("整理 PDF 页面" if arrange else inspect)
         self.name.setPlaceholderText("文件名，可留空" if group or n == 1 else "统一命名，可留空")
         locked = any(i.get("locked") for i in active)
         self.password.setVisible(locked)
@@ -810,8 +818,7 @@ class Convert(QWidget):
         if t in ("pdf", "png", "jpg") and kinds <= set(COM_APPS["ms"]):
             engines = {ENGINES[key] for k in kinds if (key := renderer(k, self.host.engine))}
             msg = "  ·  ".join(filter(None, (msg, " / ".join(sorted(engines)))))
-        animated = {i["kind"] for i in active if i.get("animated")}
-        if pdfout and "tiff" in animated:
+        if pdfout and has_scan:
             msg += "多页 TIFF 将保留全部页面。"
         self.msg.setText(msg)
         self.msg.setVisible(bool(msg))
@@ -822,9 +829,10 @@ class Convert(QWidget):
             )
         if imgs and t in ("jpg", "bmp") and any(i.get("alpha") for i in active):
             warnings.append("透明区域会变白，选 PNG 可保留透明背景。")
-        if not pdfout and t != "frames" and "tiff" in animated:
+        if not pdfout and t != "frames" and has_scan:
             warnings.append("多页 TIFF 只取第一页。可单独选择 TIFF 逐页导出 PNG。")
-        if animated - {"tiff"} - ({"gif"} if t in ("frames", "gif") else set()):
+        animations = {i["kind"] for i in active if i.get("animated") and i["kind"] != "tiff"}
+        if animations and not (animations == {"gif"} and t in ("frames", "gif")):
             warnings.append("多帧图片只会保留第一帧。")
         if self.password.isHidden():
             self.password.clear()
@@ -914,7 +922,8 @@ class Convert(QWidget):
         if not active:
             return
         item = active[0]
-        if len(active) == 1 and item["kind"] in IMAGE:
+        scan_pdf = multipage_tiff(item) and self.target.currentData() in ("pdf", "merge")
+        if len(active) == 1 and item["kind"] in IMAGE and not scan_pdf:
             self.host.import_paths([item["path"]], "image")
         elif all(it["kind"] in PDF_INPUTS for it in active):
             self.host.import_paths([it["path"] for it in active], "pdf", True, self.password.text())
