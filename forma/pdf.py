@@ -11,7 +11,7 @@ import pymupdf as fitz
 
 from . import images
 from .core import IMAGE, MAX_PAGES, PDF_EXPORTS, TESS, check_pixels, detect, require, split_ranges
-from .pdfbookmarks import Bookmarks
+from .pdfbookmarks import Bookmarks, preview_bookmarks
 
 
 def opened(stack, path, pw="", *, kind="pdf", page=0):
@@ -52,6 +52,8 @@ def preview_page(doc, item, opts, progress):
             number = next((n for n in matches if n >= number), matches[0])
     page = doc[number]
     item["page"] = number
+    if opts.get("include_bookmarks"):
+        preview_bookmarks(doc, item)
     if opts.get("include_text"):
         if doc.permissions & fitz.PDF_PERM_COPY:
             text = re.sub(r"\n{3,}", "\n\n", page.get_text(sort=True).strip())

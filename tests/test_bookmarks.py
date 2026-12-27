@@ -5,10 +5,13 @@ from pathlib import Path
 import pymupdf as fitz
 import pytest
 from PIL import Image
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 
 from forma.core import PDFOUT
 from forma.jobs import run
-from test_ui import app as app, saved_files, win as win
+from test_pdf_preview import inspect_preview
+from test_ui import app as app, saved_files, wait_for, win as win
 
 
 def pdf_file(root, name, count, toc, password=""):
@@ -174,3 +177,57 @@ def test_locked_bookmarks_are_read_only_after_authentication(win, app, tmp_path)
         assert doc.get_toc() == [[1, "受保护的目录", 1]]
     assert "受保护的目录" not in win.settings.value("history", "")
     assert "test-open" not in win.settings.value("history", "")
+
+
+def test_only_requested_previews_return_bounded_local_bookmarks(tmp_path):
+    toc = [
+        [1, "External", -1, {"kind": fitz.LINK_URI, "uri": "https://example.invalid/"}],
+        [2, "章一\n起点", 2], [3, "小节", 1], [1, "长标题" * 100, 1],
+    ]
+    source = pdf_file(tmp_path, "Long", 2, toc)
+    job = dict(paths=[source], target="probe", options=dict(view="preview"))
+    assert "bookmarks" not in run(job)["items"][0]
+    job["options"]["include_bookmarks"] = True
+    item = run(job)["items"][0]
+    assert item["bookmarks"][:2] == [[1, "章一 起点", 2], [2, "小节", 1]]
+    assert len(item["bookmarks"]) == 3
+    assert len(item["bookmarks"][-1][1]) <= 160 and item["bookmarks"][-1][1].endswith("…")
+
+
+def test_result_bookmarks_follow_search_jumps_and_clear_between_parts(win, app, tmp_path):
+    toc = [[1, "封面", 1], [2, "第一份清单", 2], [1, "末页", 5]]
+    source = pdf_file(tmp_path, "Preview", 5, toc)
+    files, _ = export(tmp_path, [source], "split", bookmarks=True, split_every=2)
+    win.resize(360, 600)
+    win.goto(4)
+    win.tasks.add(dict(
+        title="拆分结果", state="已完成", before=500, note="", split=True, paths=[str(p) for p in files],
+    ))
+    win.tasks.table.selectRow(0)
+
+    def inspect(dialog):
+        picker = dialog.bookmarks
+        assert picker.count() == 2 and "封面" in picker.currentText()
+        assert picker.accessibleName() and dialog.width() <= 360
+        QTest.keyClick(dialog, Qt.Key_B, Qt.ControlModifier)
+        assert picker.hasFocus()
+        QTest.keyClick(picker, Qt.Key_Down)
+        wait_for(app, lambda: dialog.sheet.isVisible() and dialog.page.value() == 2)
+        assert "第一份清单" in picker.currentText()
+        assert not dialog.preview_options()["include_bookmarks"]
+        dialog.query.setText("page 1")
+        dialog.find_btn.click()
+        wait_for(app, lambda: "匹配 1 页" in dialog.status.text())
+        assert dialog.page.value() == 1 and picker.currentIndex() == 0
+        dialog.next_file.click()
+        assert picker.count() == 0 and picker.isHidden()
+        wait_for(app, dialog.sheet.isVisible)
+        assert picker.isHidden() and dialog.page.maximum() == 2
+        dialog.next_file.click()
+        wait_for(app, dialog.sheet.isVisible)
+        assert picker.count() == 1 and "末页" in picker.currentText()
+        assert dialog.page.maximum() == 1 and picker.currentData() == 1
+        dialog.reject()
+        assert picker.count() == 0
+
+    inspect_preview(win, files[0], inspect, from_history=True)

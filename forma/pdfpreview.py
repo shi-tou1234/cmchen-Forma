@@ -43,6 +43,14 @@ class PDFPreview(ResultPreview):
             self.files.currentIndexChanged.connect(self.change_file)
             QShortcut(QKeySequence("Ctrl+PgUp"), self, activated=lambda: self.step_file(-1))
             QShortcut(QKeySequence("Ctrl+PgDown"), self, activated=lambda: self.step_file(1))
+        self.bookmarks = QComboBox()
+        self.bookmarks.setAccessibleName("按 PDF 书签跳转")
+        self.bookmarks.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.bookmarks.currentIndexChanged.connect(self.jump_bookmark)
+        self.need_bookmarks = False
+        self.bookmarks.hide()
+        layout.addWidget(self.bookmarks)
+        QShortcut(QKeySequence("Ctrl+B"), self.bookmarks, activated=self.bookmarks.setFocus)
         self.query = QLineEdit()
         self.query.setMaxLength(160)
         self.query.setClearButtonEnabled(True)
@@ -154,10 +162,27 @@ class PDFPreview(ResultPreview):
         if 0 <= index < len(self.series):
             self.files.setCurrentIndex(index)
 
+    def set_bookmarks(self, entries, truncated=False):
+        with QSignalBlocker(self.bookmarks):
+            self.bookmarks.clear()
+            for level, title, page in entries:
+                indent = "　" * min(level - 1, 6)
+                self.bookmarks.addItem(f"{indent}{title}  ·  第 {page} 页", page)
+            count = f"前 {len(entries)} 条" if truncated else f"共 {len(entries)} 条"
+            self.bookmarks.setPlaceholderText(f"按书签跳转  ·  {count}  ·  Ctrl + B")
+            self.bookmarks.setVisible(bool(entries))
+        self.need_bookmarks = False
+
+    def jump_bookmark(self, index):
+        if index >= 0:
+            self.page.setValue(self.bookmarks.itemData(index))
+
     def change_file(self, index):
         self.path = self.series[index]
         self.setWindowTitle("结果预览  ·  " + Path(self.path).name)
         self.matches = None if self.term else []
+        self.set_bookmarks([])
+        self.need_bookmarks = True
         with QSignalBlocker(self.page):
             self.page.setMaximum(1)
             self.page.setEnabled(False)
@@ -199,6 +224,11 @@ class PDFPreview(ResultPreview):
             self.next_file.setEnabled(index + 1 < len(self.series))
         self.previous.setEnabled(self.page.value() > 1)
         self.next.setEnabled(self.page.value() < self.page.maximum())
+        if self.bookmarks.count():
+            with QSignalBlocker(self.bookmarks):
+                if self.bookmarks.currentData() != self.page.value():
+                    self.bookmarks.setCurrentIndex(self.bookmarks.findData(self.page.value()))
+            self.bookmarks.setToolTip(self.bookmarks.currentText() or self.bookmarks.placeholderText())
         can_jump = bool(self.matches) and (
             len(self.matches) > 1 or self.page.value() - 1 not in self.matches
         )
@@ -216,6 +246,7 @@ class PDFPreview(ResultPreview):
     def preview_options(self):
         return dict(
             pdf_only=True,
+            include_bookmarks=self.need_bookmarks,
             include_text=self.text_btn.isChecked(),
             page=self.page.value() - 1,
             pw=self.pw,
@@ -229,6 +260,8 @@ class PDFPreview(ResultPreview):
 
     def display(self, result):
         info = result["items"][0]
+        if "bookmarks" in info:
+            self.set_bookmarks(info["bookmarks"], info.get("bookmarks_truncated", False))
         if "matches" in info:
             self.matches = info["matches"]
         with QSignalBlocker(self.page):
@@ -250,5 +283,6 @@ class PDFPreview(ResultPreview):
 
     def done(self, result):
         self.pw = ""
+        self.set_bookmarks([])
         self.clear_text()
         super().done(result)
