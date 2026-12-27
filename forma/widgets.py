@@ -159,10 +159,11 @@ QSpinBox::up-arrow {{image:url("{up}");height:9px;width:9px;}}
 QSpinBox::down-arrow {{image:url("{arrow}");height:9px;width:9px;}}
 QCheckBox::indicator,QListWidget::indicator {{border:1px solid {sub};border-radius:4px;width:14px;height:14px;background:{paper};}}
 QListWidget::indicator:checked {{background:#197159;image:url("{check}");border-color:#197159;}}
-QLineEdit:focus,QSpinBox:focus {{border-color:{accent};}}
+QLineEdit:focus,QSpinBox:focus,QComboBox:focus {{border-color:{accent};}}
 QScrollArea,QStackedWidget,QScrollArea>QWidget>QWidget {{border:0;background:transparent;}}
 QTableWidget,QListWidget,QPlainTextEdit,QTextEdit,QAbstractItemView {{background:{paper};border:1px solid {line};border-radius:8px;selection-background-color:{soft};selection-color:{accent};outline:none;gridline-color:{line};}}
 QListWidget::item {{padding:6px;border-radius:5px;}}
+QListWidget#pdfPages::item:focus {{padding:4px;border:2px solid {accent};}}
 QTableWidget::item {{padding:8px;border-bottom:1px solid {line};}}
 QScrollBar:horizontal {{background:transparent;height:10px;}}
 QScrollBar::handle:horizontal {{background:{line};min-width:30px;border-radius:4px;}}
@@ -261,6 +262,11 @@ def combo(values, index=0):
     w.addItems(values)
     w.setCurrentIndex(index)
     return w
+
+
+def focus_input(field):
+    field.setFocus(Qt.ShortcutFocusReason)
+    field.selectAll()
 
 
 def spin(value=0, maxi=30000, suffix="", mini=0):
@@ -398,6 +404,7 @@ class Location(QLineEdit):
     def __init__(self, host):
         super().__init__(host.default())
         self.host = host
+        self.setAccessibleName("保存文件夹")
         self.setReadOnly(True)
         self.setCursor(Qt.PointingHandCursor)
         self.textChanged.connect(self.setToolTip)

@@ -74,6 +74,23 @@ def desktop(exe):
             proc.wait()
 
 
+def check_tiff(root):
+    source = root / "双页扫描.tif"
+    pages = [Image.new("1", (96, 144), fill) for fill in (0, 1)]
+    pages[0].save(source, save_all=True, append_images=pages[1:], compression="group4")
+    job = dict(paths=[source], name="扫描", folder=str(root))
+    thumbs = run(dict(job, target="probe", options={"view": "pdf"}))
+    assert set(thumbs["previews"]) == {"0-0", "0-1"}
+    pngs = run(dict(job, target="frames"))["paths"]
+    assert len(pngs) == 2
+    with Image.open(pngs[1]) as page:
+        assert page.getpixel((20, 20))[:3] == (255, 255, 255)
+    (output,) = run(dict(job, target="pdf"))["paths"]
+    with fitz.open(output) as doc:
+        assert [page.get_pixmap().pixel(10, 10) for page in doc] == [(0, 0, 0), (255, 255, 255)]
+    print("Group 4 TIFF thumbnails, PNG pages and PDF OK", flush=True)
+
+
 def check(exe, root):
     def convert(p, t, **opts):
         start = time.monotonic()
@@ -89,6 +106,7 @@ def check(exe, root):
     for t in ("jpg", "webp", "avif", "tiff", "ico"):
         with Image.open(convert(src, t)) as im:
             im.load()
+    check_tiff(root)
     if (exe.parent / "HEIF/HEIF.exe").exists():
         heic = convert(src, "heic")
         assert Image.open(heic).size == (256, 180)

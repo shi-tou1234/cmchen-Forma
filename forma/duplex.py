@@ -31,7 +31,7 @@ class DuplexDialog(QDialog):
         self.photo_positions = {}
         if len(sides) == 1:
             pages = sides[0]
-            if view.items[pages[0][0]]["kind"] != "pdf":
+            if len({ref[0] for ref in pages}) > 1:
                 self.photo_positions = {ref[0]: n for n, ref in enumerate(pages, 1)}
             middle = (len(pages) + 1) // 2
             sides = [pages[:middle], pages[middle:]]

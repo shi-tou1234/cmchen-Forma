@@ -11,7 +11,7 @@ from pathlib import Path
 from defusedxml import ElementTree as ET
 from PIL import ExifTags, Image, ImageChops, ImageOps
 
-from .core import HEIF, MAX_PIXELS, check_pixels, require, size
+from .core import HEIF, MAX_PAGES, MAX_PIXELS, check_pixels, require, size
 
 
 def heif(src, dest, q=88, limit=0):
@@ -70,6 +70,56 @@ def svg(path, width):
         check_pixels(round(page.rect.width * scale), round(page.rect.height * scale))
         pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=True)
         return Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGBA")
+
+
+def tiff_count(source, limit=MAX_PAGES):
+    """Read page headers up to the first excess page, without decoding pixels."""
+    try:
+        for index in range(1, limit + 1):
+            try:
+                source.seek(index)
+            except EOFError:
+                return index
+        return limit + 1
+    finally:
+        source.seek(0)
+
+
+def tiff_page(source, index):
+    source.seek(index)
+    check_pixels(*source.size)
+    return ImageOps.exif_transpose(source).convert("RGBA")
+
+
+def page_count(path, kind, limit=MAX_PAGES):
+    if kind != "tiff":
+        return 1
+    with Image.open(path, formats=["TIFF"]) as source:
+        return tiff_count(source, limit)
+
+
+class PageReader:
+    """Reuse the last TIFF directory without holding every decoded scan in memory."""
+
+    def __init__(self, stack):
+        self.source = None
+        self.path = None
+        stack.callback(self.close)
+
+    def close(self):
+        if self.source is not None:
+            self.source.close()
+            self.source = self.path = None
+
+    def read(self, path, kind, index):
+        if kind != "tiff":
+            require(index == 0, "单张图片只有第一页")
+            return load(path, kind)
+        if path != self.path:
+            self.close()
+            self.source = Image.open(path, formats=["TIFF"])
+            self.path = path
+        return tiff_page(self.source, index)
 
 
 def load(p, k, width=0):
@@ -217,6 +267,14 @@ def convert(paths, kinds, target, o, out, progress):
     total = 0
     for idx, (p, k) in enumerate(zip(paths, kinds)):
         progress(5 + int(80 * idx / len(paths)))
+        if k == "tiff" and target == "frames":
+            with Image.open(p, formats=["TIFF"]) as source:
+                count = tiff_count(source)
+                require(count <= MAX_PAGES, f"一次最多处理 {MAX_PAGES} 页 TIFF")
+                for i in range(count):
+                    save(edit(tiff_page(source, i), o), out("png", f"-{i + 1:04}"), "png", o)
+                    progress(5 + 85 * (i + 1) // count)
+                return f"已逐页保存 {count} 张 PNG 图片"
         if k == "gif" and target in ("gif", "frames"):
             with Image.open(p) as gif:
                 check_pixels(*gif.size)

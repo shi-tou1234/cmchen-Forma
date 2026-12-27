@@ -18,7 +18,8 @@ from forma import widgets
 @pytest.fixture(scope="module")
 def app():
     app = QApplication.instance() or QApplication([])
-    app.setStyle("Fusion")
+    if app.style().objectName() != "fusion":
+        app.setStyle("Fusion")
     return app
 
 

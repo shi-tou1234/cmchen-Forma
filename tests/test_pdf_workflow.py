@@ -5,7 +5,8 @@ from unittest.mock import patch
 
 import pymupdf as fitz
 import pytest
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from forma.core import PDFOUT
@@ -132,6 +133,114 @@ def test_overflowing_append_keeps_previous_workspace(win, app, tmp_path):
     wait_for(app, lambda: win.reader is None)
     assert "还可添加 497 页" in win.notice_label.text()
     assert win.pdf.pages.count() == 3 and not win.pdf.dirty()
+
+
+def test_three_digit_page_numbers_fit_and_stay_in_view_after_resize(win, app, tmp_path):
+    src = document(tmp_path, "长文档", [str(i) for i in range(101)])
+    win.set_motion(True)
+    win.dispatch([str(src)], "pdf")
+    view = win.pdf
+    pages = view.pages
+    app.processEvents()
+    QTest.keyClick(pages, Qt.Key_End)
+    view.rotatebtn.click()
+    app.processEvents()
+    assert pages.currentItem().text() == "第 101 页"
+    for width, height in [(1160, 760), (360, 600), (760, 610), (1160, 760)]:
+        win.resize(width, height)
+        view.work.select(0)
+        app.processEvents()
+        assert pages.isVisible()
+        assert pages.sizeHintForColumn(0) <= pages.viewport().width()
+        assert pages.horizontalScrollBar().maximum() == 0
+        assert pages.viewport().rect().contains(pages.visualItemRect(pages.currentItem()))
+    # Manually browsing away from the current page must not snap back on resize.
+    pages.scrollToTop()
+    win.resize(1120, 620)
+    app.processEvents()
+    assert pages.verticalScrollBar().value() == 0
+    assert pages.currentRow() == 100
+
+
+def test_keyboard_can_preview_without_changing_the_export_selection(win, app, tmp_path):
+    src = document(tmp_path, "键盘选页", ["First", "Second", "Third"])
+    win.set_motion(True)
+    win.dispatch([str(src)], "pdf")
+    win.activateWindow()
+    view = win.pdf
+    pages = view.pages
+    view.only.setChecked(True)
+    pages.setFocus(Qt.TabFocusReason)
+    app.processEvents()
+    rect = pages.visualItemRect(pages.item(1))
+    before = pages.viewport().grab(rect).toImage()
+    QTest.keyClick(pages, Qt.Key_Down, Qt.ControlModifier)
+    app.processEvents()
+    assert view.pageinfo.text() == "第 2 页" and view.selection_refs() == {(0, 0)}
+    assert pages.viewport().grab(rect).toImage() != before
+    QTest.keyClick(pages, Qt.Key_Space, Qt.ControlModifier)
+    assert view.selection_refs() == {(0, 0), (0, 1)}
+    assert pages.accessibleName() and view.page_range.accessibleName()
+    assert view.target.accessibleName() and view.protect.accessibleName()
+    assert view.name.accessibleName() and view.folder.accessibleName()
+
+
+def test_page_range_shortcut_reaches_compact_selection_and_recovers_from_errors(win, app, tmp_path):
+    win.resize(360, 600)
+    win.set_motion(True)
+    src = document(tmp_path, "按页码", ["A", "B", "C", "D"])
+    win.dispatch([str(src)], "pdf")
+    win.activateWindow()
+    view = win.pdf
+    view.work.select(2)
+    view.name.setText("保留名称")
+    view.name.setFocus()
+    app.processEvents()
+    QTest.keyClick(view.name, Qt.Key_G, Qt.ControlModifier)
+    app.processEvents()
+    assert view.page_range.isVisible() and view.page_range.hasFocus()
+    QTest.keyClicks(view.page_range, "4-1")
+    QTest.keyClick(view.page_range, Qt.Key_Return)
+    assert view.page_range.selectedText() == "4-1" and view.selection_refs() == {(0, 0)}
+    QTest.keyClicks(view.page_range, "2,4")
+    QTest.keyClick(view.page_range, Qt.Key_Return)
+    assert view.pages.hasFocus() and view.pages.currentRow() == 1
+    assert view.selection_refs() == {(0, 1), (0, 3)}
+    assert view.name.text() == "保留名称"
+
+
+def test_compact_selection_count_and_action_follow_the_live_selection(win, app, tmp_path):
+    win.resize(360, 600)
+    win.set_motion(True)
+    src = document(tmp_path, "选页", ["A", "B", "C", "D"])
+    win.dispatch([str(src)], "pdf")
+    view = win.pdf
+    view.work.select(0)
+    view.page_range.setText("1-4")
+    QTest.keyClick(view.page_range, Qt.Key_Return)
+    app.processEvents()
+    assert win.notice.isVisible() and "已选 4 页" in win.notice_label.text()
+    view.pages.setCurrentRow(2)
+    assert not win.notice.isVisible()
+    assert view.count.isVisible() and "已选 1 页" in view.count.text()
+    assert view.count.width() >= view.count.sizeHint().width()
+    view.choose_rows([0, 2])
+    win.notice_action.click()
+    assert view.only.isChecked() and "选中的 2 页" in view.save_btn.text()
+    view.choose_rows([0, 1])
+    view.pages.clearSelection()
+    assert not win.notice.isVisible()
+    assert "已选 0 页" in view.count.text() and not view.save_btn.isEnabled()
+    assert "左侧" not in view.impact.text()
+    view.choose_rows([0, 1])
+    win.message("另一个任务已完成")
+    view.pages.setCurrentRow(3)
+    assert win.notice.isVisible() and win.notice_label.text() == "另一个任务已完成"
+    actions = []
+    win.message("正在读取", "取消", lambda: actions.append(True), timeout=0)
+    view.choose_rows([0, 1])
+    win.notice_action.click()
+    assert actions == [True]
 
 
 def test_move_blocks_keeps_focus_selection_and_marks(win, app, tmp_path):

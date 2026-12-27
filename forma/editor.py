@@ -436,6 +436,7 @@ class Editor(QWidget):
         self.tolerance.setValue(25)
         self.original = Image.open(BytesIO(r["previews"]["image"])).convert("RGBA")
         self.animated = r["items"][0].get("animated", False)
+        self.first_frame = "第一页" if r["items"][0]["kind"] == "tiff" else "第一帧"
         self.meta = r["items"][0]["meta"]
         self.meta_btn.setVisible(bool(self.meta))
         self.openbtn.show()
@@ -529,7 +530,7 @@ class Editor(QWidget):
         self.h.setValue(h)
         self.info.setText(f"{w} × {h} 像素")
         if self.animated:
-            self.info.setText(self.info.text() + " · 仅编辑第一帧")
+            self.info.setText(self.info.text() + " · 仅编辑" + self.first_frame)
         self.size_actions()
         self.layer_actions()
         self.back.setEnabled(bool(self.undo))

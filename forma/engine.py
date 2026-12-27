@@ -9,6 +9,7 @@ from pathlib import Path
 from .core import (
     DOCS,
     IMAGE,
+    MAX_FILENAME_UNITS,
     MAX_OUTPUT,
     MAX_PACK_FILES,
     MAX_PAGES,
@@ -19,6 +20,7 @@ from .core import (
     detect,
     local,
     require,
+    reserve_name,
     safe_name,
 )
 
@@ -44,7 +46,7 @@ def pdf_thumbnails(paths, opts, work, progress):
             )
             item = source_info(path, kind)
             doc = pdf.opened(stack, path, opts.get("pw", "")) if kind == "pdf" else None
-            item["count"] = len(doc) if doc is not None else 1
+            item["count"] = len(doc) if doc is not None else images.page_count(path, kind, remaining - total)
             item["locked"] = doc is not None and bool((doc.metadata or {}).get("encryption"))
             total += item["count"]
             require(
@@ -54,17 +56,17 @@ def pdf_thumbnails(paths, opts, work, progress):
             rows.append(item)
             docs.append(doc)
         done = 0
+        reader = images.PageReader(stack)
         for i, doc in enumerate(docs):
-            if doc is None:
-                # Decode just one photo at a time, without encoding a full PDF for its thumbnail.
-                im = images.load(paths[i], rows[i]["kind"])
-                im.thumbnail((155, 205))
-                images.light(im).save(work / f"{i}-0.png")
-                done += 1
-                progress(95 * done // total)
-                continue
-            for j, page in enumerate(doc):
-                pdf.render(page, width=155, height=205).save(work / f"{i}-{j}.png")
+            for j in range(rows[i]["count"]):
+                if doc is None:
+                    # Decode only one image page at a time, without building a PDF.
+                    im = reader.read(paths[i], rows[i]["kind"], j)
+                    im.thumbnail((155, 205))
+                    thumb = images.light(im)
+                else:
+                    thumb = pdf.render(doc[j], width=155, height=205)
+                thumb.save(work / f"{i}-{j}.png")
                 done += 1
                 progress(95 * done // total)
     return {"items": rows}
@@ -123,6 +125,11 @@ def probe(paths, opts, work, progress):
                     item["dims"] = list(header.size)
                     item["alpha"] = "A" in header.getbands() or "transparency" in header.info
                     item["animated"] = bool(getattr(header, "is_animated", False))
+                    if not mode and k == "tiff" and item["animated"]:
+                        from .images import tiff_count
+
+                        # MAX_PAGES + 1 is a lower bound. Don't scan the rest of a huge file.
+                        item["count"] = tiff_count(header)
             if cover and (item.get("dims") or k == "svg"):
                 save_cover(work, path, k)
             if mode == "compare" and k in IMAGE:
@@ -155,11 +162,16 @@ def probe(paths, opts, work, progress):
                 im.save(work / "image.png", compress_level=1)
             elif mode in ("preview", "page") and k in PDF_INPUTS:
                 with ExitStack() as stack:
-                    d = pdf.opened(stack, path, opts.get("pw", ""), kind=k)
-                    item["count"] = len(d)
+                    index = opts.get("page", 0)
+                    if k in IMAGE:
+                        # The workspace already counted this source and checks its mtime.
+                        item["count"] = opts.get("source_count") or images.page_count(path, k, MAX_WORKSPACE_PAGES)
+                        require(0 <= index < min(item["count"], MAX_WORKSPACE_PAGES), "图片页码超出范围")
+                    d = pdf.opened(stack, path, opts.get("pw", ""), kind=k, page=index)
+                    item.setdefault("count", len(d))
                     item["locked"] = bool((d.metadata or {}).get("encryption"))
                     if mode == "page":
-                        page = d[opts.get("page", 0)]
+                        page = d[0 if k in IMAGE else index]
                         changes = opts.get("changes", {})
                         pdf.apply_page(
                             page,
@@ -241,14 +253,8 @@ def execute(job, work, progress=lambda n: None):
         counters = {}
         with zipfile.ZipFile(out("zip"), "w", compression=zipfile.ZIP_DEFLATED, compresslevel=2) as z:
             for i, p in enumerate(paths):
-                name = safe_name(p.name)
-                key = name.casefold()
-                j = counters.get(key, 1)
-                while name.casefold() in used:
-                    j += 1
-                    name = f"{p.stem} ({j}){p.suffix}"
-                counters[key] = j
-                used.add(name.casefold())
+                # Earlier releases could append " (2)" to a full 160-character name.
+                name = reserve_name(p.name, used, counters, limit=MAX_FILENAME_UNITS)
                 z.write(p, name)
                 progress(int(95 * (i + 1) / len(paths)))
     else:

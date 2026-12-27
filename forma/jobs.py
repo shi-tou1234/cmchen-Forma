@@ -10,7 +10,10 @@ import threading
 import time
 from pathlib import Path
 
-from .core import HOME, MAX_OUTPUT, local, require, safe_name
+from .core import HOME, MAX_NAME, MAX_OUTPUT, local, numbered_name, require, safe_name
+
+MAX_COPIES = 10_000
+LEGACY_PATH_UNITS = 260
 
 
 def bind_process(proc):
@@ -30,24 +33,73 @@ def bind_process(proc):
     return job
 
 
+def preflight_numbers(folder, files, cancel):
+    """Check actual near-limit Windows destinations before publishing any file."""
+    # Leave ordinary paths on the no-clobber rename fast path. Include enough
+    # room for the largest automatic suffix, even when a conflict arises late.
+    extra = len(f" ({MAX_COPIES})")
+
+    def needs_check(name):
+        if len(name) > MAX_NAME - extra and len(Path(name).suffix) >= MAX_NAME - extra:
+            return True  # The extension alone may leave no room for a numbered stem.
+        return os.name == "nt" and len(str(folder / name).encode("utf-16-le")) >= 2 * (LEGACY_PATH_UNITS - extra)
+
+    if not any(needs_check(name) for _, name in files):
+        return [1] * len(files)
+    numbers = []
+    taken = set()
+    counters = {}
+    for _, name in files:
+        key = name.casefold()
+        for n in range(counters.get(key, 1), MAX_COPIES + 1):
+            if cancel.is_set():
+                raise InterruptedError("任务已取消")
+            filename = name if n == 1 else numbered_name(name, n)
+            folded = filename.casefold()
+            if folded in taken:
+                continue
+            dest = folder / filename
+            try:
+                dest.lstat()
+            except OSError as exc:
+                # The parent already exists. Distinguish a missing file from
+                # an inaccessible path; some hosts allow long paths normally.
+                if (
+                    os.name == "nt"
+                    and exc.winerror in (3, 206)
+                    and len(str(dest).encode("utf-16-le")) >= 2 * LEGACY_PATH_UNITS
+                ):
+                    raise ValueError("输出路径过长，请缩短文件名或选择较短的保存目录。") from exc
+                if not isinstance(exc, FileNotFoundError):
+                    raise
+                taken.add(folded)
+                counters[key] = n + 1
+                numbers.append(n)
+                break
+        else:
+            raise ValueError("同名文件过多，请换一个名称")
+    return numbers
+
+
 def publish(work, files, folder, cancel):
     folder = local(folder)
     folder.mkdir(parents=True, exist_ok=True)
+    files = [(src, safe_name(name)) for src, name in files]
+    numbers = preflight_numbers(folder, files, cancel)
     results = []
+    resolved_work = work.resolve()
     with tempfile.TemporaryDirectory(prefix=".forma-", dir=folder) as cache:
-        for i, (src, name) in enumerate(files):
-            require((work / src).resolve().parent == work.resolve(), "任务输出路径异常")
-            safe_name(name)
+        for i, (src, _) in enumerate(files):
+            require((work / src).resolve().parent == resolved_work, "任务输出路径异常")
             if cancel.is_set():
                 raise InterruptedError("任务已取消")
             shutil.copyfile(work / src, Path(cache) / str(i))
         if cancel.is_set():
             raise InterruptedError("任务已取消")
         for i, (_, name) in enumerate(files):
-            p = folder / name
             tmp = Path(cache) / str(i)
-            for n in range(1, 10001):
-                dest = p if n == 1 else p.with_stem(f"{p.stem} ({n})")
+            for n in range(numbers[i], MAX_COPIES + 1):
+                dest = folder / (name if n == 1 else numbered_name(name, n))
                 try:
                     if os.name == "nt":
                         tmp.rename(dest)
