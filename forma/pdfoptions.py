@@ -5,7 +5,7 @@ from PySide6.QtWidgets import QLineEdit, QWidget
 
 from .core import MAX_PAGES, split_ranges
 from .motion import Check
-from .widgets import box, combo, lbl, row, spin
+from .widgets import box, btn, combo, lbl, row, spin
 
 
 def searchable_option():
@@ -40,10 +40,13 @@ class SplitOptions(QWidget):
         self.after.setAccessibleName("拆分位置")
         self.after.setPlaceholderText("在第几页后拆分，如 2,5")
         layout.addWidget(self.after)
-        self.hint = lbl("只计算本次导出的页面，从 1 开始编号。", "muted", True)
+        self.chapter_after = ""
+        self.hint = lbl("", "muted", True)
         layout.addWidget(self.hint)
         self.summary = lbl("", "muted", True)
         layout.addWidget(self.summary)
+        self.adjust = btn("转为手动调整", self.edit_chapters, "link")
+        layout.addWidget(self.adjust)
         self.mode.currentIndexChanged.connect(self.mode_changed)
         self.every.valueChanged.connect(lambda _: self.changed.emit())
         self.after.textChanged.connect(lambda _: self.changed.emit())
@@ -51,17 +54,32 @@ class SplitOptions(QWidget):
 
     def mode_changed(self):
         manual = self.mode.currentIndex() == 1
+        chapters = self.mode.currentIndex() == 2
         self.after.setVisible(manual)
-        self.hint.setVisible(manual)
-        self.fixed.setVisible(not manual)
+        self.adjust.setVisible(chapters)
+        self.hint.setVisible(manual or chapters)
+        self.hint.setText(
+            "在一级书签指向的页面前拆分。首个书签前的页面单独保存。"
+            if chapters else "只计算本次导出的页面，从 1 开始编号。"
+        )
+        self.fixed.setVisible(not (manual or chapters))
         self.changed.emit()
+
+    def edit_chapters(self):
+        self.after.setText(self.chapter_after)
+        self.mode.setCurrentIndex(1)
+        self.after.setFocus()
 
     def reset(self):
         self.mode.setCurrentIndex(0)
+        self.mode.removeItem(2)
+        self.chapter_after = ""
         self.every.setValue(1)
         self.after.clear()
 
     def options(self):
+        if self.mode.currentIndex() == 2:
+            return {"split_after": self.chapter_after}
         if self.mode.currentIndex() == 1:
             return {"split_after": self.after.text()}
         return {"split_every": self.every.value()}
@@ -81,10 +99,22 @@ class SplitOptions(QWidget):
             self.summary.setText(f"{len(counts)} 个文件分别拆分，共 {parts} 份。")
         return True
 
-    def review(self, count):
-        if self.mode.currentIndex() == 1:
+    def review(self, count, *, chapters=None):
+        if chapters is not None and self.mode.count() == 2:
+            self.mode.addItem("按一级书签拆分")
+        elif chapters is None and self.mode.currentIndex() != 2 and self.mode.count() > 2:
+            self.mode.removeItem(2)
+        if self.mode.currentIndex() == 2:
+            # Keep this mode when the selection loses its last boundary.
+            # Falling back to the default would silently save one file per page.
+            self.chapter_after = ",".join(map(str, chapters or []))
+            self.adjust.setEnabled(bool(chapters))
+            if not chapters:
+                self.summary.setText("没有指向本次第 2 页或后续页的一级书签。请调整选页或拆分方式。")
+                return False
+        if self.mode.currentIndex() in (1, 2):
             try:
-                groups = split_ranges(count, after=self.after.text())
+                groups = split_ranges(count, after=self.options()["split_after"])
             except ValueError as exc:
                 self.summary.setText(str(exc))
                 return False
