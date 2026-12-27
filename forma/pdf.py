@@ -90,6 +90,28 @@ def write(doc, path, o):
     doc.save(path, **opts)
 
 
+def scan_dpi(page):
+    """Recognize a single page-filling raster, including cropped and quarter-turned scans."""
+    pictures = page.get_image_info()
+    if len(pictures) != 1:
+        return None
+    picture = pictures[0]
+    visible = page.rect * page.derotation_matrix
+    coverage = visible & fitz.Rect(picture["bbox"])
+    if coverage.get_area() < 0.98 * visible.get_area():
+        return None
+    a, b, c, d, _, _ = picture["transform"]
+    if not ((a == d == 0) or (b == c == 0)):
+        return None
+    width, height = math.hypot(a, b), math.hypot(c, d)
+    if not width or not height:
+        return None
+    x, y = 72 * picture["width"] / width, 72 * picture["height"] / height
+    if abs(x - y) > 1:
+        return None
+    return round((x + y) / 2)
+
+
 def ocr_dpi(page):
     """Limit the temporary OCR raster, not the size of the saved page."""
     w, h = page.rect.width, page.rect.height
@@ -97,6 +119,10 @@ def ocr_dpi(page):
     scale = min(240 / 72, math.sqrt(12_000_000 / (w * h)), 16000 / max(w, h))
     dpi = int(scale * 72)
     require(dpi >= 1, "页面尺寸过大，请先裁剪再识别")
+    # Avoid interpolation when the scan is already detailed enough. Never
+    # exceed the pixel budget or downsample a low-resolution original further.
+    if dpi > 144 and 144 <= (native := scan_dpi(page) or 0) < dpi:
+        dpi = native
     check_pixels(math.ceil(w * dpi / 72), math.ceil(h * dpi / 72))
     return dpi
 
