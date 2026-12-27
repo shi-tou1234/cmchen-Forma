@@ -97,3 +97,39 @@ def test_find_pages_wraps_and_clears_without_editing_the_pdf(win, app, tmp_path)
 
     inspect_preview(win, src, inspect)
     assert src.read_bytes() == before
+
+
+def test_new_request_supersedes_slow_page_or_search_and_can_close(win, app, tmp_path):
+    src = sample(tmp_path)
+
+    def inspect(dialog):
+        dialog.page.setValue(2)
+        QTest.qWait(120)
+        dialog.page.setValue(3)
+        wait_for(app, dialog.sheet.isVisible)
+        assert dialog.sheet.page.toImage().pixelColor(10, 10).name() == "#0000ff"
+        dialog.query.setText("Rose")
+        dialog.find_btn.click()
+        QTest.qWait(120)
+        dialog.query.setText("Title")
+        dialog.find_btn.click()
+        wait_for(app, lambda: "匹配 1 页" in dialog.status.text())
+        assert dialog.page.value() == 1
+        dialog.next.click()
+        QTest.qWait(120)
+        dialog.reject()
+        assert not dialog.isVisible()
+
+    inspect_preview(win, src, inspect)
+
+
+def test_replaced_result_cannot_mix_new_pages_with_old_preview(win, app, tmp_path):
+    src = sample(tmp_path)
+
+    def inspect(dialog):
+        src.write_bytes(b"changed")
+        dialog.next.click()
+        wait_for(app, lambda: "已变更" in dialog.status.text())
+        assert not dialog.sheet.isVisible()
+
+    inspect_preview(win, src, inspect)

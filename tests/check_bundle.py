@@ -127,7 +127,16 @@ def check(exe, root):
     with fitz.open(parts["paths"][0]) as first, fitz.open(parts["paths"][1]) as last:
         assert len(first) == 2 and first[1].rotation == 90 and len(last) == 1
         assert first[1].search_for("2026") and last[0].search_for("中文")
-    print("Searchable PDF and split OK", flush=True)
+    mixed = run(dict(paths=[src, searchable], name="图文合并", target="merge", folder=str(root)))
+    preview = run(
+        dict(
+            paths=mixed["paths"], target="probe", options={"view": "preview", "query": "2026", "find": True}
+        )
+    )
+    assert preview["items"][0]["matches"] == [1] and preview["items"][0]["page"] == 1
+    with Image.open(BytesIO(preview["previews"]["image"])) as im:
+        im.verify()
+    print("Searchable PDF, split, mixed merge and find OK", flush=True)
     md = root / "文档.md"
     md.write_text("# Forma 中文\n\nText", encoding="utf8")
     word = convert(md, "docx")
