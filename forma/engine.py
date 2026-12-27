@@ -92,6 +92,13 @@ def probe(paths, opts, work, progress):
     mode = opts.get("view", "")
     if mode == "pdf":
         return pdf_thumbnails(paths, opts, work, progress)
+    if opts.get("csv_only"):
+        from .sheets import read_csv_result
+
+        require(mode == "preview" and len(paths) == 1, "每次预览一份 CSV。")
+        item = source_info(paths[0], "csv")
+        item.update(read_csv_result(paths[0], opts.get("delimiter")))
+        return {"items": [item]}
     cover = not mode and opts.get("cover") and len(paths) == 1
     if mode and mode != "sheet":
         from . import images, pdf
@@ -103,8 +110,6 @@ def probe(paths, opts, work, progress):
                 require(k == "pdf", "此文件已不是 PDF，请检查所在目录。")
             if opts.get("image_only"):
                 require(k in IMAGE, "此文件已不是图片，请检查所在目录。")
-            if opts.get("csv_only"):
-                require(k == "csv", "此文件已不是 CSV，请检查所在目录。")
             item = source_info(path, k)
             if not mode and k == "xlsx":
                 from .sheets import worksheet_info
@@ -198,12 +203,7 @@ def probe(paths, opts, work, progress):
             elif mode == "preview" and k in ("txt", "csv", "md", "html"):
                 from .core import read_text
 
-                text = read_text(path)
-                item["text"] = text[:30_000]
-                if k == "csv" and opts.get("csv_only"):
-                    from .sheets import preview_csv
-
-                    item.update(preview_csv(text, opts.get("delimiter")))
+                item["text"] = read_text(path)[:30_000]
             elif mode == "preview" and k in DOCS:
                 from .core import renderer
 

@@ -1,6 +1,7 @@
 """Preview the CSV on disk, including quoting and formula guards left by the exporter."""
 
 import csv
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
@@ -100,6 +101,72 @@ def test_csv_preview_refuses_missing_replaced_or_modified_files(tmp_path):
     src.write_bytes(b"007,yes\n")
     with pytest.raises(ValueError, match="已变更"):
         execute(dict(job, mtimes=[0]), tmp_path)
+
+
+@pytest.mark.parametrize("heading", ["# 编号", "<p>编号</p>", "图形 <svg>"])
+def test_markup_in_csv_cells_is_only_text_in_result_preview(tmp_path, heading):
+    path = tmp_path / "题目.csv"
+    path.write_text(f"{heading},答案\n0001,=1+1\n", encoding="utf-8-sig")
+    data = execute(preview_csv(path), tmp_path)["items"][0]
+    assert data["kind"] == "csv"
+    assert data["sample"]["rows"] == [[heading, "答案"], ["0001", "=1+1"]]
+
+
+def test_large_csv_result_only_reads_a_bounded_prefix_without_relaxing_the_import_limit(tmp_path, monkeypatch):
+    src = tmp_path / "完整月报.csv"
+    block = ("0009,测量值\r\n" * 4096).encode()
+    with src.open("wb") as stream:
+        stream.write("编号,内容\r\n".encode("utf-8-sig"))
+        for _ in range(300):
+            stream.write(block)
+    assert src.stat().st_size > 16 * 1024**2
+    with pytest.raises(ValueError, match="16 MiB"):
+        execute(dict(paths=[src], target="probe", options=dict(view="preview")), tmp_path)
+    real_open = Path.open
+    requested = []
+
+    def track(path, *args, **kwargs):
+        stream = real_open(path, *args, **kwargs)
+        if path == src:
+            read = stream.read
+
+            def limited(n=-1):
+                assert n > 0
+                requested.append(n)
+                return read(n)
+
+            stream.read = limited
+        return stream
+
+    monkeypatch.setattr(Path, "open", track)
+    item = execute(preview_csv(src), tmp_path)["items"][0]
+    grid = item["sample"]
+    assert requested and sum(requested) <= 1024**2 + 8193
+    assert len(grid["rows"]) == 100 and grid["more_rows"] and item["more_text"]
+    assert grid["rows"][-1] == ["0009", "测量值"] and len(item["text"]) == 30_000
+
+
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "gb18030"])
+def test_cutoff_in_a_wide_row_does_not_show_a_partial_record(tmp_path, encoding):
+    src = tmp_path / "长文本.csv"
+    row = "0002," + "中" * 40_001 + "\n"
+    src.write_bytes(("编号,内容\n" + row * 20).encode(encoding))
+    item = execute(preview_csv(src), tmp_path)["items"][0]
+    grid = item["sample"]
+    assert grid["partial"] and not grid["more_rows"] and grid["shortened"]
+    assert 1 < len(grid["rows"]) < 21 and grid["rows"][0] == ["编号", "内容"]
+    assert all(r[1] == "中" * 159 + "…" for r in grid["rows"][1:])
+    count = len(grid["rows"]) - 1
+    assert len(("编号,内容\n" + row * count).encode(encoding)) <= 1024**2
+    assert len(("编号,内容\n" + row * (count + 1)).encode(encoding)) > 1024**2
+
+
+@pytest.mark.parametrize("data", [b"first,second\n00\x00,1", b"first,second\n00\x07,1", b"no columns"])
+def test_csv_preview_still_rejects_binary_or_unseparated_input(tmp_path, data):
+    src = tmp_path / "伪装.csv"
+    src.write_bytes(data)
+    with pytest.raises(ValueError):
+        execute(preview_csv(src), tmp_path)
 
 
 @pytest.fixture(autouse=True)

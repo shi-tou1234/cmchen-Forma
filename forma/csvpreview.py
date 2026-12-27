@@ -145,7 +145,9 @@ class CSVPreview(PreviewDialog):
             sample = item["sample"]
             rows = sample["rows"]
             note = "只读预览。"
-            if not sample["more_rows"] and not sample["more_columns"]:
+            if sample.get("partial"):
+                note += f"仅显示前 1 MiB 内的 {len(rows)} 行，后续内容未显示。"
+            elif not sample["more_rows"] and not sample["more_columns"]:
                 note += f"共 {len(rows)} 行，最多 {max(map(len, rows), default=0)} 列。"
             self.grid.show_sample(sample, note=note, empty="这份 CSV 是空白表。")
             self.toggle.setEnabled(True)

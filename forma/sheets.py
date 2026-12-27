@@ -2,6 +2,7 @@
 
 import csv
 import io
+import re
 import zipfile
 from collections import Counter
 from contextlib import closing, contextmanager
@@ -9,12 +10,13 @@ from itertools import chain, islice, repeat
 
 from defusedxml import ElementTree as ET
 
-from .core import MAX_PACK_FILES, require
+from .core import MAX_PACK_FILES, binary_kind, decode_text, require
 
 MAX_CELLS = 5_000_000
 MAX_ROWS = 1_048_576
 MAX_COLUMNS = 16_384
 DELIMITERS = (",", ";", "\t")
+CSV_SAMPLE_BYTES = 1024**2
 
 
 def worksheet_info(src):
@@ -182,15 +184,35 @@ def guess_delimiter(text):
     return max(DELIMITERS, key=score)
 
 
-def preview_csv(text, delimiter=None):
+def read_csv_result(path, delimiter=None):
+    """Check only the prefix of an exported file. Never open markup as a document."""
+    require(path.suffix.lower() == ".csv" and not binary_kind(path), "此文件已不是 CSV，请检查所在目录。")
+    with path.open("rb") as stream:
+        data = stream.read(CSV_SAMPLE_BYTES + 1)
+    partial = len(data) > CSV_SAMPLE_BYTES
+    text = decode_text(data[:CSV_SAMPLE_BYTES], partial=partial)
+    require(not re.search(r"[\0-\x08\x0e-\x1f]", text), "文件内容无法识别")
+    require(any(x in text for x in ",;\t\r\n"), "CSV 缺少字段或行分隔符")
+    return preview_csv(text, delimiter, partial=partial)
+
+
+def preview_csv(text, delimiter=None, *, partial=False):
     """Read only the first records. Never evaluate formulas or modify the CSV."""
     if delimiter is None:
         delimiter = guess_delimiter(text)
     require(delimiter in DELIMITERS, "请选择逗号、分号或制表符作为分隔符。")
-    data = dict(delimiter=delimiter, more_text=len(text) > 30_000)
+    data = dict(delimiter=delimiter, text=text[:30_000], more_text=partial or len(text) > 30_000)
+    if partial:
+        # Never present an unterminated final field as a value on disk.
+        end = max(text.rfind("\n"), text.rfind("\r")) + 1
+        if not end:
+            return dict(data, sample_error="首行超过 1 MiB，仅显示原文。")
+        text = text[:end]
     try:
         with io.StringIO(text, newline="") as stream:
             data["sample"] = sample_rows(csv.reader(stream, delimiter=delimiter, strict=True))
+        if partial and not data["sample"]["more_rows"]:
+            data["sample"]["partial"] = True
     except csv.Error:
         data["sample_error"] = "无法按当前分隔符拆成表格，请查看原文或换一个分隔符。"
     return data

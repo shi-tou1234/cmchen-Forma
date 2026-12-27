@@ -1,5 +1,6 @@
 """Content checks, supported routes and job contract."""
 
+import codecs
 import csv
 import os
 import re
@@ -279,13 +280,19 @@ def choices(kinds, engine="auto"):
 
 def read_text(path):
     require(path.stat().st_size <= 16 * 1024**2, "纯文本上限为 16 MiB")
-    data = path.read_bytes()
+    return decode_text(path.read_bytes())
+
+
+def decode_text(data, *, partial=False):
+    """An incomplete prefix may end in the middle of an encoded character."""
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return data.decode("utf-16")
-    require(b"\0" not in data, "无法识别的二进制内容")
-    for enc in ("utf-8-sig", "gb18030"):
+        encodings = ("utf-16",)
+    else:
+        require(b"\0" not in data, "无法识别的二进制内容")
+        encodings = ("utf-8-sig", "gb18030")
+    for enc in encodings:
         try:
-            return data.decode(enc)
+            return codecs.getincrementaldecoder(enc)().decode(data, final=not partial)
         except UnicodeError:
             pass
     raise ValueError("文本需要 UTF-8、UTF-16 或 GB18030 编码")
@@ -379,8 +386,8 @@ def inspect_zip(p):
     raise ValueError("无法识别的 Office 文档包")
 
 
-def detect(p):
-    p = local(p)
+def binary_kind(p):
+    """Check a local file and its binary signatures before any text decoding."""
     require(p.is_file() and 0 < p.stat().st_size <= MAX_SIZE, "文件不存在、为空或超过 512 MiB")
     with p.open("rb") as f:
         b = f.read(8192)
@@ -443,6 +450,14 @@ def detect(p):
             return k
     if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
         return "webp"
+    return None
+
+
+def detect(p):
+    p = local(p)
+    if kind := binary_kind(p):
+        return kind
+    ext = p.suffix.lower()[1:]
     s = read_text(p)
     require(not re.search(r"[\0-\x08\x0e-\x1f]", s), "文件内容无法识别")
     if re.search(r"<svg(?:\s|>)", s[:4096], re.I):
