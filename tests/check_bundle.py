@@ -136,7 +136,25 @@ def check(exe, root):
     assert preview["items"][0]["matches"] == [1] and preview["items"][0]["page"] == 1
     with Image.open(BytesIO(preview["previews"]["image"])) as im:
         im.verify()
-    print("Searchable PDF, split, mixed merge and find OK", flush=True)
+    sources = [src, searchable]
+    workspace = run(dict(paths=sources, target="probe", options={"view": "pdf", "remaining": 2}))
+    assert set(workspace["previews"]) == {"0-0", "1-0"}
+    arranged = run(
+        dict(
+            paths=sources,
+            mtimes=[item["mtime"] for item in workspace["items"]],
+            name="插页",
+            target="split",
+            folder=str(root),
+            options={"pages": [[1, 0, 0], [0, 0, 90]], "split_every": 1},
+        )
+    )
+    first, photo = arranged["paths"]
+    with fitz.open(first) as doc, fitz.open(photo) as rotated:
+        assert doc[0].search_for("中文") and not rotated[0].get_text().strip()
+        assert rotated[0].rotation == 90
+        assert rotated[0].rect == fitz.Rect(0, 0, doc[0].rect.height, doc[0].rect.width)
+    print("Searchable PDF, split, mixed merge, photo workspace and find OK", flush=True)
     md = root / "文档.md"
     md.write_text("# Forma 中文\n\nText", encoding="utf8")
     word = convert(md, "docx")
