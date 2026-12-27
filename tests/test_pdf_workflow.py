@@ -21,6 +21,17 @@ def document(folder, name, labels):
 
 def choose_action(view, label, configure=None):
     found = []
+    errors = []
+
+    def edit():
+        dialog = QApplication.activeModalWidget()
+        try:
+            configure(dialog)
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            if dialog and dialog.isVisible():
+                dialog.reject()
 
     def choose():
         menu = QApplication.activePopupWidget()
@@ -29,11 +40,13 @@ def choose_action(view, label, configure=None):
         if action and action.isEnabled():
             found.append(label)
             if configure:
-                QTimer.singleShot(30, lambda: configure(QApplication.activeModalWidget()))
+                QTimer.singleShot(30, edit)
             action.trigger()
 
     QTimer.singleShot(40, choose)
     view.pick_more.click()
+    if errors:
+        raise errors[0]
     assert found == [label]
 
 
@@ -270,3 +283,158 @@ def test_batch_splits_each_source_separately_and_keeps_password(win, app, tmp_pa
     h.clear()
     h.open([src])
     assert h.split.every.value() == 1
+
+
+def scan_image():
+    with fitz.open() as paper:
+        page = paper.new_page(width=355, height=260)
+        page.insert_text((36, 110), "FORMA 2026", fontsize=36)
+        page.insert_text((46, 195), "中文识别", fontname="china-s", fontsize=36)
+        return page.get_pixmap(dpi=144).tobytes("png")
+
+
+def test_searchable_pdf_preserves_pixels_and_existing_text(tmp_path):
+    src = tmp_path / "扫描与原生文字.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page(width=355, height=260)
+        page.insert_image(page.rect, stream=scan_image())
+        doc.new_page().insert_text((54, 90), "Existing 2026")
+        doc.new_page()
+        doc.save(src)
+    original = src.read_bytes()
+    result = run(
+        dict(paths=[src], name="可搜索", folder=str(tmp_path), target="pdf", options={"searchable": True})
+    )
+    with fitz.open(src) as before, fitz.open(result["paths"][0]) as after:
+        assert after[0].search_for("FORMA") and after[0].search_for("中文")
+        assert len(after[0].get_images()) == 1
+        assert after[1].get_text().strip() == "Existing 2026"
+        assert not after[2].get_text().strip()
+        assert [p.get_pixmap().samples for p in before] == [p.get_pixmap().samples for p in after]
+    assert src.read_bytes() == original
+    assert "新增文字层 1 页" in result["note"] and "未识别出文字 1 页" in result["note"]
+
+
+def test_searchable_split_applies_marks_after_recognition(tmp_path):
+    src = tmp_path / "表单.pdf"
+    with fitz.open() as doc:
+        for _ in range(2):
+            page = doc.new_page(width=355, height=260)
+            page.insert_image(page.rect, stream=scan_image())
+        doc.save(src)
+    result = run(
+        dict(
+            paths=[src],
+            target="split",
+            name="扫描件",
+            folder=str(tmp_path),
+            options={"searchable": True, "water": "COPY", "margin": 8, "highlight": "FORMA", "scope": [1]},
+        )
+    )
+    with fitz.open(result["paths"][0]) as a, fitz.open(result["paths"][1]) as b:
+        assert a[0].search_for("2026") and b[0].search_for("2026")
+        assert "COPY" not in a[0].get_text() and "COPY" in b[0].get_text().replace(" ", "")
+        assert not list(a[0].annots())
+        assert [annot.type[0] for annot in b[0].annots()] == [fitz.PDF_ANNOT_HIGHLIGHT]
+        assert b[0].search_for("FORMA")[0].x0 == pytest.approx(31, abs=3)
+
+
+def test_ocr_matches_visible_position_on_rotated_cropped_pages(tmp_path):
+    src = tmp_path / "旋转.pdf"
+    with fitz.open() as doc:
+        for angle in (0, 90, 180, 270):
+            w, h = (260, 355) if angle in (90, 270) else (355, 260)
+            page = doc.new_page(width=w + 42, height=h + 38)
+            box = fitz.Rect(17, 13, 17 + w, 13 + h)
+            page.insert_image(box, stream=scan_image(), rotate=angle)
+            page.set_cropbox(box)
+            page.set_rotation(angle)
+        doc.save(src)
+    result = run(
+        dict(
+            paths=[src],
+            target="pdf",
+            name="对齐",
+            folder=str(tmp_path),
+            options={"searchable": True},
+        )
+    )
+    with fitz.open(src) as before, fitz.open(result["paths"][0]) as after:
+        for a, b in zip(before, after, strict=True):
+            assert a.rotation == b.rotation and a.cropbox == b.cropbox
+            assert a.get_pixmap().samples == b.get_pixmap().samples
+            (hit,) = b.search_for("FORMA")
+            assert tuple(hit * b.rotation_matrix) == pytest.approx((39, 84, 165, 111), abs=3)
+
+
+def test_merge_photos_as_searchable_pdf_is_opt_in(win, app, tmp_path):
+    photos = [tmp_path / f"扫描{i}.png" for i in range(2)]
+    for path in photos:
+        path.write_bytes(scan_image())
+    h = win.home
+    h.open(photos)
+    h.folder.setText(str(tmp_path))
+    assert h.target.currentData() == "merge"
+    assert h.searchable.isVisible() and not h.searchable.isChecked()
+    h.searchable.click()
+    h.target.setCurrentIndex(h.outputs.index("jpg"))
+    assert h.searchable.isHidden() and not h.options_for_save().get("searchable")
+    h.target.setCurrentIndex(h.outputs.index("merge"))
+    (output,) = saved_files(win, app, h.start)
+    with fitz.open(output) as doc:
+        assert len(doc) == 2 and all(page.search_for("2026") for page in doc)
+    assert "新增文字层 2 页" in win.tasks.rows[-1]["note"]
+    h.clear()
+    h.open(photos[:1])
+    h.target.setCurrentIndex(h.outputs.index("pdf"))
+    assert not h.searchable.isChecked()
+
+
+def test_workspace_searchable_split_preview_and_reset(win, app, tmp_path):
+    src = tmp_path / "两页.pdf"
+    with fitz.open() as doc:
+        for _ in range(2):
+            page = doc.new_page(width=355, height=260)
+            page.insert_image(page.rect, stream=scan_image())
+        doc.save(src)
+    win.dispatch([str(src)], "pdf")
+    view = win.pdf
+    view.folder.setText(str(tmp_path))
+    view.target.setCurrentIndex(PDFOUT.index("split"))
+    assert view.searchable.isVisible() and not view.searchable.isChecked()
+    view.searchable.click()
+    view.target.setCurrentIndex(PDFOUT.index("txt"))
+    assert view.searchable.isHidden()
+    view.target.setCurrentIndex(PDFOUT.index("split"))
+    view.toggle.click()
+    view.highlight.setText("FORMA")
+    files = saved_files(win, app, view.save_btn)
+    assert len(files) == 2
+    with fitz.open(files[0]) as a, fitz.open(files[1]) as b:
+        assert a[0].search_for("2026") and b[0].search_for("2026")
+        assert [annot.type[0] for annot in a[0].annots()] == [fitz.PDF_ANNOT_HIGHLIGHT]
+        assert not list(b[0].annots())
+    view.highlight.clear()
+    win.dispatch([str(src)], "pdf", replace=True)
+    assert not view.searchable.isChecked()
+
+
+def test_large_physical_page_bounds_ocr_raster_only(tmp_path):
+    src = tmp_path / "大幅扫描.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page(width=2840, height=2080)
+        page.insert_image(page.rect, stream=scan_image())
+        doc.save(src)
+    result = run(
+        dict(
+            paths=[src],
+            name="保留页面尺寸",
+            folder=str(tmp_path),
+            target="pdf",
+            options={"searchable": True},
+        )
+    )
+    with fitz.open(result["paths"][0]) as doc:
+        assert doc[0].rect == fitz.Rect(0, 0, 2840, 2080)
+        assert doc[0].search_for("2026")
+        assert doc[0].get_images()[0][2:4] == (710, 520)

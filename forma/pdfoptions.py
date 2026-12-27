@@ -4,7 +4,14 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QLineEdit, QWidget
 
 from .core import MAX_PAGES, split_ranges
+from .motion import Check
 from .widgets import box, combo, lbl, row, spin
+
+
+def searchable_option():
+    control = Check("让扫描页可搜索（OCR）")
+    control.setToolTip("在本机识别简体中文和英文，保留页面画面。已有可选文字的页面会跳过。")
+    return control
 
 
 class SplitOptions(QWidget):

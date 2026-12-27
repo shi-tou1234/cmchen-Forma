@@ -107,8 +107,27 @@ def check(exe, root):
     p.insert_text((50, 100), "FORM 2026", fontsize=40)
     p.insert_text((50, 180), "中文测试", fontname="china-s", fontsize=40)
     p.get_pixmap(matrix=fitz.Matrix(2, 2)).save(src)
-    text = convert(convert(src, "pdf"), "txt", ocr=1).read_text(encoding="utf-8")
+    scan = convert(src, "pdf")
+    text = convert(scan, "txt", ocr=1).read_text(encoding="utf-8")
     assert "2026" in text and "中文" in text.replace(" ", "")
+    searchable = convert(scan, "pdf", searchable=True)
+    with fitz.open(scan) as original, fitz.open(searchable) as result:
+        assert result[0].search_for("2026") and result[0].search_for("中文")
+        assert original[0].get_pixmap().samples == result[0].get_pixmap().samples
+    parts = run(
+        dict(
+            paths=[searchable],
+            name="拆分",
+            target="split",
+            folder=str(root),
+            options={"pages": [[0, 0, 0], [0, 0, 90], [0, 0, 0]], "split_every": 2},
+        )
+    )
+    assert len(parts["paths"]) == 2
+    with fitz.open(parts["paths"][0]) as first, fitz.open(parts["paths"][1]) as last:
+        assert len(first) == 2 and first[1].rotation == 90 and len(last) == 1
+        assert first[1].search_for("2026") and last[0].search_for("中文")
+    print("Searchable PDF and split OK", flush=True)
     md = root / "文档.md"
     md.write_text("# Forma 中文\n\nText", encoding="utf8")
     word = convert(md, "docx")

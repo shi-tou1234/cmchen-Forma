@@ -118,7 +118,10 @@ def probe(paths, opts, work, progress):
                         page = d[opts.get("page", 0)]
                         if mode == "page":
                             changes = opts.get("changes", {})
-                            pdf.apply_page(page, opts.get("rotation", 0), changes, pdf.load_stamp(changes))
+                            pdf.apply_page(
+                                page, opts.get("rotation", 0), changes, pdf.load_stamp(changes),
+                                searchable=changes.get("searchable", False),
+                            )
                         pdf.render(
                             page, width=min(1100, max(1, int(1600 * page.rect.width / page.rect.height)))
                         ).save(work / "image.png")

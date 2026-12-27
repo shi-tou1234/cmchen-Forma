@@ -30,7 +30,9 @@ class DuplexDialog(QDialog):
             pages = sides[0]
             middle = (len(pages) + 1) // 2
             sides = [pages[:middle], pages[middle:]]
-            layout.addWidget(lbl(f"按当前顺序，前 {middle} 页是正面，后 {len(pages) - middle} 页是背面。", wrap=True))
+            layout.addWidget(
+                lbl(f"按当前顺序，前 {middle} 页是正面，后 {len(pages) - middle} 页是背面。", wrap=True)
+            )
         else:
             names = [
                 f"{n} · {len(group)} 页 · {Path(view.paths[group[0][0]]).name}"
@@ -103,5 +105,6 @@ class DuplexDialog(QDialog):
                 cell.setTextAlignment(Qt.AlignVCenter | Qt.AlignLeft)
                 self.preview.setItem(i, side, cell)
         self.summary.setText(
-            f"共 {len(self.plan)} 页" + ("，最后一张只有正面。" if len(fronts) > len(backs) else "，可撤销排序。")
+            f"共 {len(self.plan)} 页"
+            + ("，最后一张只有正面。" if len(fronts) > len(backs) else "，可撤销排序。")
         )

@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 from .core import PDFOUT, destination, output_stem
 from .duplex import DuplexDialog
 from .motion import Check, Counter, transition
-from .pdfoptions import SplitOptions
+from .pdfoptions import SplitOptions, searchable_option
 from .widgets import (
     Location,
     Panes,
@@ -216,6 +216,9 @@ class PDFView(QWidget):
         r.addWidget(self.ocr)
         self.compress = Check("减小 PDF 大小")
         r.addWidget(self.compress)
+        self.searchable = searchable_option()
+        self.searchable.toggled.connect(self.changed)
+        r.addWidget(self.searchable)
         self.quality = spin(85, 100, " %", 1)
         self.dpi = spin(144, 600, " dpi", 36)
         self.res = row("清晰度", self.dpi)
@@ -315,6 +318,7 @@ class PDFView(QWidget):
         self.split.setVisible(t == "split")
         self.ocr.setVisible(text)
         self.compress.setVisible(editing)
+        self.searchable.setVisible(editing)
         self.res.setVisible(t in ("png", "jpg", "webp") or (editing and self.compress.isChecked()))
         self.qual.setVisible(t in ("jpg", "webp") or (editing and self.compress.isChecked()))
         self.toggle.setVisible(editing)
@@ -515,6 +519,7 @@ class PDFView(QWidget):
             self.target.setCurrentIndex(0)
             self.ocr.setCurrentIndex(0)
             self.compress.setChecked(False)
+            self.searchable.setChecked(False)
             self.toggle.setChecked(False)
             self.dpi.setValue(144)
             self.quality.setValue(85)
@@ -739,6 +744,8 @@ class PDFView(QWidget):
             warnings.append("请在左侧选择要保存的页面。")
         if self.pw and (not editing or self.protect.currentIndex() == 2):
             warnings.append("保存后无需密码即可打开。")
+        if editing and self.searchable.isChecked():
+            warnings.append("识别中英文，跳过已有文字的页。")
         if changes:
             if editing:
                 if not pinned:
@@ -770,6 +777,8 @@ class PDFView(QWidget):
         i, j, r = entry.data(Qt.UserRole)
         edit = PDFOUT[self.target.currentIndex()] in ("pdf", "split")
         options = self.modifications() if edit and self.marked(entry) else {}
+        if options.get("highlight") and self.searchable.isChecked():
+            options["searchable"] = True
         return (i, j, r, options)
 
     def selected(self, *args):
@@ -903,6 +912,7 @@ class PDFView(QWidget):
                 newpw=[self.pw, self.newpw.text(), ""][self.protect.currentIndex()],
                 scope=scope if self.scope.isChecked() and any(self.modifications().values()) else None,
                 compress=self.compress.isChecked(),
+                searchable=self.searchable.isChecked(),
             )
         state = self.state()
 

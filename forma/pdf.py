@@ -1,8 +1,10 @@
 """Page composition, annotations, text recovery and raster export."""
 
 import csv
+import math
 import re
-from contextlib import ExitStack
+from collections import Counter
+from contextlib import ExitStack, chdir
 from io import BytesIO
 
 import pymupdf as fitz
@@ -51,12 +53,51 @@ def write(doc, path, o):
     doc.save(path, **opts)
 
 
+def ocr_dpi(page):
+    """Limit the temporary OCR raster, not the size of the saved page."""
+    w, h = page.rect.width, page.rect.height
+    require(w > 0 and h > 0, "页面尺寸为空，无法识别")
+    scale = min(240 / 72, math.sqrt(12_000_000 / (w * h)), 16000 / max(w, h))
+    dpi = int(scale * 72)
+    require(dpi >= 1, "页面尺寸过大，请先裁剪再识别")
+    check_pixels(math.ceil(w * dpi / 72), math.ceil(h * dpi / 72))
+    return dpi
+
+
+def add_text_layer(page):
+    """Copy only the invisible OCR layer, keeping the original page artwork."""
+    if page.get_text().strip():
+        return "已有文字"
+    pix = page.get_pixmap(dpi=ocr_dpi(page), alpha=False, annots=False)
+    if pix.is_unicolor:
+        return "未识别出文字"
+    with chdir(TESS):
+        data = pix.pdfocr_tobytes(compress=False, language="chi_sim+eng", tessdata=".")
+    del pix
+    with fitz.open(stream=data, filetype="pdf") as layer:
+        if not layer[0].get_text().strip():
+            return "未识别出文字"
+        # MuPDF's temporary OCR page contains its own raster. Replace each
+        # raster with an empty form so no pixels or duplicate images are copied.
+        for xref, *_ in layer[0].get_images():
+            layer.update_object(xref, "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] >>")
+            layer.update_stream(xref, b" ")
+        rotation = page.rotation
+        page.set_rotation(0)
+        try:
+            page.show_pdf_page(page.rect, layer, rotate=rotation, keep_proportion=False)
+        finally:
+            page.set_rotation(rotation)
+    return "新增文字层"
+
+
+def with_ocr_summary(note, counts):
+    parts = [note] if note else []
+    parts.extend(f"{key} {n} 页" for key, n in counts.items())
+    return " · ".join(parts)
+
+
 def annotate(page, o, stamp):
-    if o.get("margin"):
-        m = o["margin"]
-        r = page.cropbox
-        require(r.width > 2 * m and r.height > 2 * m, "裁剪边距过大")
-        page.set_cropbox(r + (m, m, -m, -m))
     rect = page.rect
     if stamp:
         page.insert_image(
@@ -109,11 +150,9 @@ def text_export(doc, target, o, out, progress):
         text = p.get_text(sort=True).strip()
         blocks = []
         if mode == 2 or (not text and mode == 1):
-            check_pixels(round(p.rect.width * 3.5), round(p.rect.height * 3.5))
-            from contextlib import chdir
-
+            dpi = ocr_dpi(p)
             with chdir(TESS):
-                tp = p.get_textpage_ocr(language="chi_sim+eng", dpi=240, full=True, tessdata=".")
+                tp = p.get_textpage_ocr(language="chi_sim+eng", dpi=dpi, full=True, tessdata=".")
             text = p.get_text(textpage=tp, sort=True).strip()
             ocr_count += 1
         elif target != "txt":
@@ -169,23 +208,36 @@ def load_stamp(o):
     return tmp.getvalue()
 
 
-def apply_page(page, rotation, o, stamp):
+def apply_page(page, rotation, o, stamp, searchable=False):
     page.set_rotation((page.rotation + rotation) % 360)
-    if any(o.get(x) for x in ("water", "ink", "stamp", "note", "highlight", "margin")):
-        if page.rotation:
-            page.remove_rotation()
+    edits = any(o.get(x) for x in ("water", "ink", "stamp", "note", "highlight", "margin"))
+    if edits and page.rotation:
+        page.remove_rotation()
+    if m := o.get("margin"):
+        r = page.cropbox
+        require(r.width > 2 * m and r.height > 2 * m, "裁剪边距过大")
+        page.set_cropbox(r + (m, m, -m, -m))
+    # Recognize the visible crop, before a new watermark can look like native text.
+    status = add_text_layer(page) if searchable else None
+    if edits:
         annotate(page, o, stamp)
+    return status
 
 
 def convert(paths, kinds, target, o, out, progress):
     with ExitStack() as stack:
         doc = stack.enter_context(fitz.open())
+        counts = Counter()
+        pdf_output = target in ("pdf", "merge", "split")
+        searchable = pdf_output and o.get("searchable")
         if kinds[0] in IMAGE:
             for i, (p, k) in enumerate(zip(paths, kinds)):
                 add_image(doc, p, k, o)
+                if searchable:
+                    counts[add_text_layer(doc[-1])] += 1
                 progress(5 + int(80 * (i + 1) / len(paths)))
             write(doc, out("pdf"), o)
-            return "动画和多帧图片取首帧" if "gif" in kinds else ""
+            return with_ocr_summary("动画和多帧图片取首帧" if "gif" in kinds else "", counts)
         inputs = [opened(stack, p, o.get("pw", "")) for p in paths]
         pages = o.get("pages")
         if pages is None:
@@ -205,22 +257,27 @@ def convert(paths, kinds, target, o, out, progress):
                     fitz.PDF_ANNOT_MOVIE,
                 ):
                     p.delete_annot(a)
-            apply = target in ("pdf", "merge", "split") and (o.get("scope") is None or n in o["scope"])
-            apply_page(p, rot + o.get("rotate", 0), o if apply else {}, stamp if apply else None)
-            progress(5 + int(24 * (n + 1) / len(pages)))
+            apply = pdf_output and (o.get("scope") is None or n in o["scope"])
+            status = apply_page(
+                p, rot + o.get("rotate", 0), o if apply else {}, stamp if apply else None, searchable
+            )
+            if status:
+                counts[status] += 1
+            progress(5 + (75 if searchable else 24) * (n + 1) // len(pages))
         if target in ("pdf", "merge"):
-            progress(55)
+            progress(85 if searchable else 55)
             write(doc, out("pdf"), o)
-            return "已另存加密副本" if o.get("newpw") else "已另存未加密副本"
+            return with_ocr_summary("已另存加密副本" if o.get("newpw") else "已另存未加密副本", counts)
         if target in ("txt", "md", "docx"):
             return text_export(doc, target, o, out, progress)
         if target == "split":
+            start_pct = 80 if searchable else 30
             for i, (start, stop) in enumerate(groups, 1):
                 with fitz.open() as part:
                     part.insert_pdf(doc, from_page=start, to_page=stop - 1)
                     write(part, out("pdf", f"-{i:04}"), o)
-                progress(30 + 65 * i // len(groups))
-            return f"已拆分为 {len(groups)} 份 PDF"
+                progress(start_pct + (95 - start_pct) * i // len(groups))
+            return with_ocr_summary(f"已拆分为 {len(groups)} 份 PDF", counts)
         tables = []
         seen = set()
         for i, p in enumerate(doc):

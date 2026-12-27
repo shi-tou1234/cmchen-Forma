@@ -54,7 +54,7 @@ from .core import (
 )
 from .editor import Editor
 from .motion import TAP, TRAVEL, Check, Counter, Indicator, Progress, Tween, color, transition
-from .pdfoptions import SplitOptions
+from .pdfoptions import SplitOptions, searchable_option
 from .pdfview import PDFView
 from .widgets import (
     Elided,
@@ -413,6 +413,9 @@ class Convert(QWidget):
         self.compress = Check("减小 PDF 大小")
         self.compress.toggled.connect(self.change)
         props.addWidget(self.compress)
+        self.searchable = searchable_option()
+        self.searchable.toggled.connect(self.review_options)
+        props.addWidget(self.searchable)
         props.addSpacing(3)
         props.addWidget(lbl("保存到", "h2"))
         self.folder = Location(host)
@@ -510,6 +513,7 @@ class Convert(QWidget):
         self.cut.setChecked(False)
         self.strip.setChecked(True)
         self.compress.setChecked(False)
+        self.searchable.setChecked(False)
         self.split.reset()
         self.dpi.setValue(144)
         self.ocr.setCurrentIndex(0)
@@ -763,6 +767,7 @@ class Convert(QWidget):
         lossy = t in ("jpg", "webp", "heic", "heif", "avif")
         pdfout = (pdf or imgs) and t in ("pdf", "merge", "split")
         self.compress.setVisible(pdfout)
+        self.searchable.setVisible(pdfout)
         self.qual.setVisible(lossy or (pdfout and self.compress.isChecked()))
         self.res.setVisible((pdfout and (imgs or self.compress.isChecked())) or (not imgs and t in RASTER))
         self.strip.setVisible(imgs and t in ("jpg", "png", "webp", "avif", "heic", "heif", "tiff"))
@@ -829,6 +834,8 @@ class Convert(QWidget):
         if self.target.currentData() == "split":
             self.start.setEnabled(self.split.review_batch(self.current_items()))
         hints = []
+        if not self.searchable.isHidden() and self.searchable.isChecked():
+            hints.append("识别中英文，跳过已有文字的页")
         if not self.limit.isHidden() and self.kb.value():
             hints.append(f"每张 ≤ {self.kb.value()} KB")
         if not self.dims.isHidden() and (self.width.value() or self.height.value()):
@@ -935,6 +942,7 @@ class Convert(QWidget):
             vertical=self.direction.currentIndex() == 0,
             cut=self.cut.isChecked() and not self.cut.isHidden(),
             compress=self.compress.isChecked() and not self.compress.isHidden(),
+            searchable=self.searchable.isChecked() and not self.searchable.isHidden(),
             ocr=[1, 0, 2][self.ocr.currentIndex()] if not self.ocr.isHidden() else 0,
             pw=self.password.text() if not self.password.isHidden() else "",
         )
