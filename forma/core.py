@@ -453,12 +453,21 @@ def binary_kind(p):
     return None
 
 
+def check_csv_text(text):
+    require(not re.search(r"[\0-\x08\x0e-\x1f]", text), "文件内容无法识别")
+    require(any(x in text for x in ",;\t\r\n"), "CSV 缺少字段或行分隔符")
+
+
 def detect(p):
     p = local(p)
     if kind := binary_kind(p):
         return kind
     ext = p.suffix.lower()[1:]
     s = read_text(p)
+    if ext == "csv":
+        # Markup and heading characters are ordinary CSV cell contents.
+        check_csv_text(s)
+        return "csv"
     require(not re.search(r"[\0-\x08\x0e-\x1f]", s), "文件内容无法识别")
     if re.search(r"<svg(?:\s|>)", s[:4096], re.I):
         require(ET.fromstring(s).tag.split("}")[-1] == "svg", "SVG 结构不正确")
@@ -467,10 +476,7 @@ def detect(p):
         return "html"
     if ext in ("md", "markdown") or re.search(r"^#{1,6} ", s, re.M):
         return "md"
-    if ext in ("txt", "csv", "htm", "html", "log"):
-        if ext == "csv":
-            require(any(x in s for x in ",;\t\n"), "CSV 缺少字段或行分隔符")
-            return "csv"
+    if ext in ("txt", "htm", "html", "log"):
         return "txt"
     try:
         csv.Sniffer().sniff(s[:4096], delimiters=",;\t")

@@ -2,7 +2,6 @@
 
 import csv
 import html
-import io
 import os
 import shutil
 import subprocess
@@ -261,25 +260,7 @@ def convert(p, k, target, o, out, progress, work):
         d.save(src)
         note = "保留基础文字结构，已过滤脚本和图片引用"
     elif k == "csv":
-        text = read_text(p)
-        try:
-            dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t")
-        except csv.Error:
-            dialect = "excel"
-        with src.open("w", encoding="utf-8", newline="") as f:
-            w = csv.writer(f)
-            for row in csv.reader(io.StringIO(text), dialect):
-                w.writerow(
-                    [
-                        (
-                            "'" + s
-                            if s.lstrip().startswith(("=", "+", "@", "-"))
-                            and not s.strip().lstrip("-").replace(".", "", 1).isdigit()
-                            else s
-                        )
-                        for s in row
-                    ]
-                )
+        sheets.prepare_csv(read_text(p), src, o.get("csv_delimiter"))
     else:
         shutil.copyfile(p, src)
     progress(25)
