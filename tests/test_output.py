@@ -1,5 +1,6 @@
 """No-clobber output and archive round trips with real files."""
 
+import os
 import tempfile
 import zipfile
 from pathlib import Path
@@ -66,3 +67,41 @@ def test_repeated_saves_leave_packable_names_and_preserve_original_files(folder)
     with zipfile.ZipFile(result["paths"][0]) as z:
         assert z.namelist() == [p.name for p in copies]
         assert all(z.read(p.name) == p.read_bytes() for p in copies)
+
+
+@pytest.mark.parametrize("collision", [False, True])
+def test_deep_save_preflights_the_whole_batch_before_publishing(folder, collision):
+    src = folder / "source.png"
+    Image.new("RGB", (18, 12), "blue").save(src)
+    out = folder / ("d" * max(1, 111 - len(str(folder))))
+    out.mkdir()
+    stem = "x" * (260 - len(str(out)) - 1 - len(".png") - (4 if collision else 0))
+    target = out / (stem + ".png")
+    if collision:
+        target.write_bytes(b"previous")
+    # The same Windows build may be configured with long paths enabled or disabled.
+    check = out / ("z" * (260 - len(str(out)) - 1))
+    try:
+        check.touch()
+    except OSError:
+        assert os.name == "nt"
+        supported = False
+    else:
+        supported = True
+    before = set(out.iterdir())
+    job = {
+        "paths": [src, src],
+        "target": "rename",
+        "options": {"names": ["short", stem]},
+        "name": "copies",
+        "folder": str(out),
+    }
+    if supported:
+        result = run(job)
+        assert len(result["paths"]) == 2 and (out / "short.png").is_file()
+    else:
+        with pytest.raises(ValueError, match="路径过长"):
+            run(job)
+        assert set(out.iterdir()) == before
+    if collision:
+        assert target.read_bytes() == b"previous"
