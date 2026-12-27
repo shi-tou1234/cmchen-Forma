@@ -111,7 +111,7 @@ def probe(paths, opts, work, progress):
                         item["count"] = len(pdf_file)
                         if cover and 0 < len(pdf_file) <= MAX_PAGES:
                             save_cover(work, path, k, pdf_file)
-            if mode in ("", "image") and k in ("png", "jpg", "gif", "webp", "bmp", "tiff", "avif", "ico"):
+            if mode in ("", "image", "preview") and k in ("png", "jpg", "gif", "webp", "bmp", "tiff", "avif", "ico"):
                 from PIL import Image
 
                 from .core import check_pixels

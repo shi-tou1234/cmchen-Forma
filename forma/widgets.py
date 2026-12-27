@@ -510,6 +510,8 @@ def probe(parent, paths, view="", **opts):
 
 
 def preview(parent, path, pw="", *, series=()):
+    from .core import IMAGE
+
     if Path(path).suffix.lower() == ".zip":
         return open_folder(path)
     data = probe(
@@ -517,10 +519,18 @@ def preview(parent, path, pw="", *, series=()):
     )
     if not data:
         return
-    if data["items"][0]["kind"] == "pdf":
+    kind = data["items"][0]["kind"]
+    if kind == "pdf":
         from .pdfpreview import PDFPreview
 
         dialog = PDFPreview(parent, data, series=series)
+        dialog.exec()
+        dialog.deleteLater()
+        return
+    if kind in IMAGE:
+        from .imagepreview import ImagePreview
+
+        dialog = ImagePreview(parent, data)
         dialog.exec()
         dialog.deleteLater()
         return
