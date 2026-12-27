@@ -197,20 +197,28 @@ def check(exe, root):
             if file == word:
                 assert "Forma" in "".join(p.text for p in Document(convert(doc, "docx")).paragraphs)
         assert load_workbook(convert(convert(x, "ods"), "xlsx")).active["B1"].value == "中文"
-    print("BUNDLE OK", flush=True)
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("exe", type=Path)
     parser.add_argument("--variant", choices=["full", "no-office"])
-    args = parser.parse_args()
+    parser.add_argument(
+        "--workers-only", action="store_true", help="Check package contents and workers without opening a window"
+    )
+    args = parser.parse_args(argv)
     exe = args.exe.resolve()
     assert exe.is_file()
     if args.variant:
         check_layout(exe.parent, args.variant)
     check_icon(exe)
-    desktop(exe)
+    if not args.workers_only:
+        desktop(exe)
     with tempfile.TemporaryDirectory(prefix="QA-中文 ") as tmp:
         with patch.object(sys, "executable", str(exe)), patch.object(sys, "frozen", True, create=True):
             check(exe, Path(tmp))
+    print("WORKERS OK (desktop not tested)" if args.workers_only else "BUNDLE OK", flush=True)
+
+
+if __name__ == "__main__":
+    main()
