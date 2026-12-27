@@ -62,6 +62,56 @@ def test_queued_resize_in_place_is_checked_per_file_even_when_total_bytes_match(
     assert not list(tmp_path.glob("*.zip"))
 
 
+def test_same_file_edited_in_place_with_restored_size_and_mtime_is_rejected(tmp_path):
+    path = tmp_path / "清单.txt"
+    path.write_bytes(b"code-001")
+    old = source_info(path)
+    flags = source_checks([old])
+    probe = dict(paths=[path], target="probe", options=dict(view="preview", text_only=True))
+    # Merely reading the file must not invalidate a subsequent request.
+    assert run(dict(probe, **flags))["items"][0]["text"] == "code-001"
+    info = path.stat()
+    path.write_bytes(b"code-002")
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+    assert info.st_ino == path.stat().st_ino and info.st_size == path.stat().st_size
+    assert info.st_mtime_ns == path.stat().st_mtime_ns
+    if old["change_time"] is None:
+        pytest.skip("filesystem has no change timestamp")
+    with pytest.raises(ValueError, match="文本已变更"):
+        run(dict(probe, **flags))
+    with pytest.raises(ValueError, match="已变更.*重新导入"):
+        run(dict(paths=[path], name="归档", target="rename", folder=str(tmp_path), **flags))
+    assert not (tmp_path / "归档.txt").exists()
+    assert run(probe)["items"][0]["text"] == "code-002"
+
+
+def test_ordinary_checks_remain_active_without_a_change_timestamp(tmp_path, monkeypatch):
+    from forma import sources
+
+    path = tmp_path / "样本.txt"
+    path.write_bytes(b"first")
+    monkeypatch.setattr(sources, "change_time", lambda *_: None)
+    item = source_info(path)
+    job = dict(paths=[path], target="probe", options={"view": "preview", "text_only": True}, **source_checks([item]))
+    assert engine.execute(job, tmp_path)["items"][0]["text"] == "first"
+    replace_preserving_time(path, b"longer")
+    with pytest.raises(ValueError, match="已变更"):
+        engine.execute(job, tmp_path)
+
+
+@pytest.mark.parametrize("failure", [None, lambda *args: 0])
+def test_windows_change_time_is_optional_for_old_systems_and_unsupported_volumes(tmp_path, monkeypatch, failure):
+    from forma import sources
+
+    path = tmp_path / "记录.txt"
+    path.write_bytes(b"test")
+    if os.name == "nt":
+        monkeypatch.setattr(sources, "_stat_by_name", failure)
+        assert source_info(path)["change_time"] is None
+    else:
+        assert source_info(path)["change_time"] == path.stat().st_ctime_ns
+
+
 def test_batch_copy_discards_results_if_the_first_file_changes_while_copying_the_second(tmp_path):
     paths = [tmp_path / "甲.txt", tmp_path / "乙.txt"]
     for path in paths:

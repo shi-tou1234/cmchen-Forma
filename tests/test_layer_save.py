@@ -203,7 +203,7 @@ def test_flattened_export_never_discards_unsaved_project_edits(win, app, tmp_pat
     assert record["before"] == src.stat().st_size != snapshot.stat().st_size
     saved = json.loads(win.settings.value("history"))[-1]
     assert saved["before"] == record["before"] and saved["paths"] == [str(photo)]
-    assert not {"sizes", "mtimes", "file_ids", "job"} & saved.keys()
+    assert not {"sizes", "mtimes", "file_ids", "change_times", "job"} & saved.keys()
     ed.project_button.click()
     (project,) = saved_files(win, app, ed.project_save.save)
     initial = project.read_bytes()
