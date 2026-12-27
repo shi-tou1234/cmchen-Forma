@@ -44,7 +44,7 @@ class SampleGrid(QWidget):
         rows = data["rows"]
         columns = max(map(len, rows), default=0)
         if not columns:
-            self.status.setText(empty)
+            self.status.setText("前 100 行为空白，后续行未显示。" if data["more_rows"] else empty)
             return
         self.table.setColumnCount(columns)
         self.table.setRowCount(len(rows))

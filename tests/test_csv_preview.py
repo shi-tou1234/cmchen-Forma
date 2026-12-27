@@ -156,3 +156,64 @@ def test_exported_sheet_series_can_be_checked_in_one_read_only_dialog(win, app, 
 
     inspect_preview(win, paths[0], inspect, from_history=True)
     assert "0009" not in win.settings.value("history", "")
+
+
+def test_csv_series_recovers_missing_and_changed_files_without_stale_contents(win, app, tmp_path):
+    paths = [tmp_path / f"核对-{i}.csv" for i in range(3)]
+    paths[1].write_bytes(b"a,b\n01,original\n")
+    paths[2].write_bytes(b'a,b\n02,"broken\n03,x\n')
+    win.goto(4)
+    win.tasks.add(dict(title="核对", state="已完成", before=100, note="", paths=list(map(str, paths))))
+    win.tasks.table.selectRow(0)
+
+    def inspect(dialog):
+        table = dialog.grid.table
+        wait_for(app, dialog.retry.isVisible)
+        assert "已移动" in dialog.status.text() and not dialog.toggle.isEnabled()
+        dialog.files.setCurrentIndex(1)
+        wait_for(app, lambda: table.rowCount() == 2)
+        assert table.item(1, 1).text() == "original"
+        paths[1].write_bytes(b"a,b\n0001,replacement\n")
+        dialog.next.click()
+        assert not table.rowCount() and not dialog.raw.toPlainText()
+        wait_for(app, dialog.raw.isVisible)
+        assert "broken" in dialog.raw.toPlainText() and "原文" in dialog.status.text()
+        assert not dialog.grid.isVisible() and not dialog.toggle.isEnabled()
+        dialog.previous.click()
+        wait_for(app, dialog.retry.isVisible)
+        assert "已变更" in dialog.status.text() and not dialog.raw.toPlainText()
+        assert not table.rowCount() and not dialog.grid.value.toolTip()
+        QTest.keyClick(dialog, Qt.Key_F5)
+        wait_for(app, lambda: table.rowCount() == 2)
+        assert table.item(1, 1).text() == "replacement" and not dialog.retry.isVisible()
+        paths[0].write_bytes(b"%PDF-1.7\n")
+        dialog.previous.click()
+        wait_for(app, dialog.retry.isVisible)
+        assert "不是 CSV" in dialog.status.text()
+        dialog.next.click()
+        wait_for(app, lambda: dialog.worker is not None)
+        worker = dialog.worker
+        dialog.files.setCurrentIndex(0)
+        dialog.files.setCurrentIndex(2)
+        assert worker.stop.is_set()
+        wait_for(app, lambda: dialog.raw.isVisible() and "broken" in dialog.raw.toPlainText())
+        dialog.previous.click()
+        wait_for(app, lambda: dialog.worker is not None)
+        worker = dialog.worker
+        dialog.reject()
+        assert not dialog.delay.isActive() and dialog.worker is None and not worker.isRunning()
+
+    inspect_preview(win, paths[0], inspect, from_history=True)
+
+
+def test_empty_first_hundred_records_do_not_hide_that_more_data_exists(win, app, tmp_path):
+    path = tmp_path / "有内容.csv"
+    path.write_bytes(b"\r\n" * 100 + b"id,value\r\n01,2\r\n")
+
+    def inspect(dialog):
+        wait_for(app, dialog.grid.isVisible)
+        assert "100 行" in dialog.grid.status.text() and "后续" in dialog.grid.status.text()
+        dialog.toggle.click()
+        assert "01,2" in dialog.raw.toPlainText()
+
+    inspect_preview(win, path, inspect)
