@@ -1,5 +1,8 @@
 """Return an actionable reason for each rejected file, without disclosing local paths."""
 
+import subprocess
+from pathlib import Path
+
 import pytest
 from PIL import Image
 
@@ -7,6 +10,54 @@ from forma import core, engine, ui, widgets
 from forma.engine import execute
 from forma.jobs import run
 from test_ui import app as app, wait_for, win as win
+
+
+@pytest.mark.parametrize("kind", ["HEIF", "LibreOffice"])
+@pytest.mark.parametrize("code, output", [(1, b"partial"), (0, None), (0, b"")])
+def test_external_converter_failures_do_not_expose_diagnostics(tmp_path, monkeypatch, kind, code, output):
+    from forma import images, office
+    from forma.errors import FormaError
+
+    src = tmp_path / "个人资料.docx"
+    src.write_bytes(b"before")
+    result = tmp_path / "image.heic"
+    calls = []
+
+    def convert(command, **kwargs):
+        calls.append(kwargs)
+        target = result if kind == "HEIF" else tmp_path / "to-pdf" / src.with_suffix(".pdf").name
+        if output is not None:
+            target.write_bytes(output)
+        diagnostic = f"internal detail, name={src.name}, directory={tmp_path}".encode()
+        return subprocess.CompletedProcess(command, code, stdout=diagnostic, stderr=diagnostic)
+
+    monkeypatch.setattr(subprocess, "run", convert)
+    monkeypatch.setattr(office, "office", lambda: Path("soffice"))
+    with pytest.raises(FormaError) as problem:
+        if kind == "HEIF":
+            images.heif(src, result)
+        else:
+            office.run_lo(src, "pdf", tmp_path)
+    message = str(problem.value)
+    assert kind in message and "请" in message
+    assert all(part not in message for part in [src.name, tmp_path.name, "internal detail"])
+    assert len(calls) == 1 and src.read_bytes() == b"before"
+    assert calls[0]["stdout"] == calls[0]["stderr"] == subprocess.DEVNULL
+
+
+@pytest.mark.parametrize("view", [None, "image", "preview"])
+def test_real_unreadable_heic_hides_source_paths_in_conversion_edit_and_preview(tmp_path, view):
+    path = tmp_path / "原件.heic"
+    data = b"\0\0\0\x18ftypheic" + b"\0" * 4 + b"mif1heic" + b"\0" * 32
+    path.write_bytes(data)
+    assert core.detect(path) == "heic"
+    job = dict(target="probe", options={"view": view}) if view else dict(target="png", folder=str(tmp_path), name="输出")
+    with pytest.raises(ValueError) as problem:
+        run(dict(paths=[path], **job))
+    message = str(problem.value)
+    assert "HEIF" in message and "请" in message
+    assert all(part not in message for part in [path.name, tmp_path.name, "cannot identify", "\\", "/"])
+    assert list(tmp_path.iterdir()) == [path] and path.read_bytes() == data
 
 
 def test_missing_empty_folder_and_oversize_are_distinct_before_decoding(tmp_path, monkeypatch):

@@ -26,13 +26,14 @@ def heif(src, dest, q=88, limit=0):
     proc = subprocess.run(
         command + [str(src), str(dest), "--quality", str(q), "--limit", str(limit)],
         env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     require(
-        proc.returncode == 0 and dest.exists(),
-        "HEIF 转换失败，请检查图片与独立组件。" + proc.stderr.decode(errors="replace")[-150:],
+        proc.returncode == 0 and dest.is_file() and dest.stat().st_size > 0,
+        "HEIF 转换失败，请检查图片是否完整及 HEIF 组件是否可用。",
     )
 
 

@@ -97,6 +97,22 @@ def check_file_errors(root, good):
     print("Mixed imports, localized errors and path privacy OK", flush=True)
 
 
+def check_heif_failure(root):
+    broken = root / "unreadable.heic"
+    data = b"\0\0\0\x18ftypheic" + b"\0" * 4 + b"mif1heic" + b"\0" * 32
+    broken.write_bytes(data)
+    try:
+        run(dict(paths=[broken], target="png", folder=str(root), name="unexpected"))
+    except ValueError as error:
+        reason = str(error)
+        assert "HEIF" in reason and "请" in reason
+        assert all(text not in reason for text in (root.name, broken.name, "cannot identify", "\\", "/"))
+    else:
+        raise AssertionError("Expected the incomplete HEIC to be rejected")
+    assert not (root / "unexpected.png").exists() and broken.read_bytes() == data
+    print("HEIF errors hide converter diagnostics OK", flush=True)
+
+
 def check_source_changes(root):
     path = root / "排队前.txt"
     path.write_bytes(b"first")
@@ -304,6 +320,7 @@ def check(exe, root):
         heic = convert(src, "heic")
         assert Image.open(heic).size == (256, 180)
         assert Image.open(convert(heic, "png")).size == (256, 180)
+        check_heif_failure(root)
     psd = root / "a.psd"
     PSDImage.frompil(Image.new("RGB", (50, 50), "green")).save(psd)
     assert Image.open(convert(psd, "png")).getpixel((5, 5))[:3] == (0, 128, 0)
