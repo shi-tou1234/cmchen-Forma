@@ -16,7 +16,7 @@ from .core import IMAGE, MAX_PAGES, PDF_EXPORTS, TESS, check_pixels, detect, req
 def opened(stack, path, pw="", *, kind="pdf"):
     if kind in IMAGE:
         doc = stack.enter_context(fitz.open())
-        add_image(doc, path, kind, {})
+        add_image(doc, images.load(path, kind), kind, {})
         return doc
     doc = stack.enter_context(fitz.open(path, filetype="pdf"))
     if doc.needs_pass or (doc.metadata or {}).get("encryption"):
@@ -67,8 +67,8 @@ def preview_page(doc, item, opts, progress):
     return page
 
 
-def add_image(doc, p, k, o):
-    im = images.edit(images.load(p, k), o)
+def add_image(doc, image, k, o):
+    im = images.edit(image, o)
     data = BytesIO()
     if k == "jpg" or o.get("compress"):
         images.light(im).save(data, "JPEG", quality=o.get("quality", 90))
@@ -295,19 +295,23 @@ def convert(paths, kinds, target, o, out, progress):
         counts = Counter()
         pdf_output = target in PDF_EXPORTS
         searchable = pdf_output and o.get("searchable")
-        # A photo contributes one page. Decode it only when its turn comes,
-        # without flattening any neighbouring PDF pages.
-        inputs = [
-            None if kind in IMAGE else opened(stack, path, o.get("pw", ""))
-            for path, kind in zip(paths, kinds, strict=True)
-        ]
-        lengths = [1 if source is None else len(source) for source in inputs]
         pages = o.get("pages")
+        # Count TIFF pages before decoding. A native PDF stays a PDF in a mixed merge.
+        reader = images.PageReader(stack)
+        inputs, lengths = [], []
+        total = 0
+        for path, kind in zip(paths, kinds, strict=True):
+            source = None if kind in IMAGE else opened(stack, path, o.get("pw", ""))
+            limit = MAX_PAGES - total if pages is None else MAX_PAGES
+            length = len(source) if source is not None else images.page_count(path, kind, limit)
+            require(length <= limit, "合并后超过 2000 页，请分批处理")
+            inputs.append(source)
+            lengths.append(length)
+            total += length
         # Workspace photos use the same 144 dpi layout as the page preview.
         # Changing the export resolution must not change the physical page size.
         photo_options = {} if pages is not None else o
         if pages is None:
-            require(sum(lengths) <= MAX_PAGES, "合并后超过 2000 页，请分批处理")
             pages = [[i, j, 0] for i, count in enumerate(lengths) for j in range(count)]
         else:
             require(0 < len(pages) <= MAX_PAGES, "请选择 1 至 2000 页")
@@ -318,7 +322,7 @@ def convert(paths, kinds, target, o, out, progress):
         for n, (i, j, rot) in enumerate(pages):
             require(0 <= i < len(inputs) and 0 <= j < lengths[i], "页号无效，源文档可能已变更")
             if inputs[i] is None:
-                add_image(doc, paths[i], kinds[i], photo_options)
+                add_image(doc, reader.read(paths[i], kinds[i], j), kinds[i], photo_options)
             else:
                 doc.insert_pdf(inputs[i], from_page=j, to_page=j, links=False, widgets=False, final=0)
             p = doc[-1]
@@ -341,7 +345,7 @@ def convert(paths, kinds, target, o, out, progress):
             write(doc, out("pdf"), o)
             note = "已另存加密副本" if o.get("newpw") else "已另存未加密副本"
             if "gif" in kinds:
-                note += " · 动画和多帧图片取首帧"
+                note += " · GIF 取首帧"
             return with_ocr_summary(note, counts)
         if target in ("txt", "md", "docx"):
             return text_export(doc, target, o, out, progress)

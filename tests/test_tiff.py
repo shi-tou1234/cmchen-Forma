@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import pymupdf as fitz
 import pytest
 from PIL import Image
 
@@ -43,6 +44,8 @@ def test_per_page_conversion_limit_does_not_publish_a_partial_scan(tmp_path):
     frame.save(src, save_all=True, append_images=[frame] * MAX_PAGES)
     with pytest.raises(ValueError, match="2000 页"):
         run(dict(paths=[src], target="frames", folder=str(tmp_path), name="拆页"))
+    with pytest.raises(ValueError, match="2000 页"):
+        run(dict(paths=[src], target="pdf", folder=str(tmp_path), name="合并"))
     assert list(tmp_path.iterdir()) == [src]
 
 
@@ -58,3 +61,35 @@ def test_tiff_choices_show_page_count_and_warn_about_a_single_page(win, app, tmp
     home.folder.setText(str(tmp_path))
     outputs = saved_files(win, app, home.start)
     assert [p.name for p in outputs] == [f"扫描件-{n:04}.png" for n in range(1, 4)]
+
+
+def test_tiff_to_pdf_keeps_each_sheet_at_the_requested_scale(win, app, tmp_path):
+    home = win.home
+    src = scans(tmp_path)
+    home.open([str(src)])
+    home.target.setCurrentIndex(home.outputs.index("pdf"))
+    assert "全部页面" in home.msg.text() and home.hint.isHidden()
+    home.folder.setText(str(tmp_path))
+    home.dpi.setValue(72)
+    (result,) = saved_files(win, app, home.start)
+    with fitz.open(result) as doc:
+        assert [(int(p.rect.width), int(p.rect.height)) for p in doc] == [(120, 80), (120, 100), (120, 120)]
+        assert [p.get_pixmap().pixel(12, 12) for p in doc] == [(255, 0, 0), (0, 128, 0), (0, 0, 255)]
+
+
+def test_mixed_merge_keeps_tiff_order_native_text_and_one_frame_of_gif(tmp_path):
+    one = scans(tmp_path, "正面", ("red", "green"))
+    two = scans(tmp_path, "背面", ("blue", "yellow"))
+    pdf = tmp_path / "附件.pdf"
+    with fitz.open() as doc:
+        doc.new_page().insert_text((24, 40), "Attachment")
+        doc.save(pdf)
+    gif = tmp_path / "预览.gif"
+    Image.new("RGB", (60, 60), "navy").save(gif, save_all=True, append_images=[Image.new("RGB", (60, 60), "red")])
+    result = run(dict(paths=[one, pdf, two, gif], target="merge", name="一套", folder=str(tmp_path)))
+    with fitz.open(result["paths"][0]) as doc:
+        assert len(doc) == 6
+        assert doc[2].get_text().strip() == "Attachment"
+        assert [doc[i].get_pixmap().pixel(12, 12) for i in (0, 1, 3, 4, 5)] == [
+            (255, 0, 0), (0, 128, 0), (0, 0, 255), (255, 255, 0), (0, 0, 128)
+        ]

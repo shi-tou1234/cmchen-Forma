@@ -810,6 +810,9 @@ class Convert(QWidget):
         if t in ("pdf", "png", "jpg") and kinds <= set(COM_APPS["ms"]):
             engines = {ENGINES[key] for k in kinds if (key := renderer(k, self.host.engine))}
             msg = "  ·  ".join(filter(None, (msg, " / ".join(sorted(engines)))))
+        animated = {i["kind"] for i in active if i.get("animated")}
+        if pdfout and "tiff" in animated:
+            msg += "多页 TIFF 将保留全部页面。"
         self.msg.setText(msg)
         self.msg.setVisible(bool(msg))
         warnings = []
@@ -819,8 +822,7 @@ class Convert(QWidget):
             )
         if imgs and t in ("jpg", "bmp") and any(i.get("alpha") for i in active):
             warnings.append("透明区域会变白，选 PNG 可保留透明背景。")
-        animated = {i["kind"] for i in active if i.get("animated")}
-        if t != "frames" and "tiff" in animated:
+        if not pdfout and t != "frames" and "tiff" in animated:
             warnings.append("多页 TIFF 只取第一页。可单独选择 TIFF 逐页导出 PNG。")
         if animated - {"tiff"} - ({"gif"} if t in ("frames", "gif") else set()):
             warnings.append("多帧图片只会保留第一帧。")

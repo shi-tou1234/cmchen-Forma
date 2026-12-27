@@ -91,6 +91,37 @@ def tiff_page(source, index):
     return ImageOps.exif_transpose(source).convert("RGBA")
 
 
+def page_count(path, kind, limit=MAX_PAGES):
+    if kind != "tiff":
+        return 1
+    with Image.open(path, formats=["TIFF"]) as source:
+        return tiff_count(source, limit)
+
+
+class PageReader:
+    """Reuse the last TIFF directory without holding every decoded scan in memory."""
+
+    def __init__(self, stack):
+        self.source = None
+        self.path = None
+        stack.callback(self.close)
+
+    def close(self):
+        if self.source is not None:
+            self.source.close()
+            self.source = self.path = None
+
+    def read(self, path, kind, index):
+        if kind != "tiff":
+            require(index == 0, "单张图片只有第一页")
+            return load(path, kind)
+        if path != self.path:
+            self.close()
+            self.source = Image.open(path, formats=["TIFF"])
+            self.path = path
+        return tiff_page(self.source, index)
+
+
 def load(p, k, width=0):
     p = Path(p)
     if k in ("heic", "heif"):
