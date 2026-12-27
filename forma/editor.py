@@ -34,9 +34,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .errors import FormaError
 from .images import edit
 from .motion import Check, Counter, transition
-from .project import CANVAS_LIMIT, canvas_fits
+from .project import CANVAS_LIMIT, canvas_fits, clean_layer_name, validate_layer_name
 from .projectoptions import ProjectOptions
 from .widgets import (
     Panes,
@@ -435,6 +436,12 @@ class Editor(QWidget):
         self.info.setVisible(self.width() >= 535)
         super().resizeEvent(event)
 
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape and self.project_save.isVisible():
+            self.project_save.collapse()
+            return
+        super().keyPressEvent(event)
+
     def state(self):
         return (
             tuple(layer.revision for layer in self.layers),
@@ -628,9 +635,18 @@ class Editor(QWidget):
     def add(self):
         name, ok = QInputDialog.getText(self, "新图层", "名称", text="图层 " + str(len(self.layers) + 1))
         if ok and name:
-            self.commit(
-                self.layers + [Layer(Image.new("RGBA", self.layers[0].im.size), name)], len(self.layers)
-            )
+            self.append_layer(name)
+
+    def append_layer(self, name, image=None):
+        name = clean_layer_name(name)
+        try:
+            validate_layer_name(name)
+        except FormaError as error:
+            self.host.message(str(error))
+            return
+        if image is None:
+            image = Image.new("RGBA", self.layers[0].im.size)
+        self.commit(self.layers + [Layer(image, name)], len(self.layers))
 
     def overlay(self, paths=None):
         paths = paths or self.host.files("overlay")
@@ -645,7 +661,7 @@ class Editor(QWidget):
                 continue
             im = ImageOps.contain(im, (max(1, int(canvas.width * percent / 100)), canvas.height))
             canvas.paste(im, ((canvas.width - im.width) // 2, (canvas.height - im.height) // 2))
-            self.commit(self.layers + [Layer(canvas, Path(path).stem)], len(self.layers))
+            self.append_layer(Path(path).stem, canvas)
 
     def reorder(self, d):
         j = self.index + d
@@ -790,7 +806,7 @@ class Editor(QWidget):
             p.drawText(QRectF(tx, ty, im.width - tx, im.height - ty), flags, text)
             p.end()
             im = Image.frombytes("RGBA", im.size, bytes(q.bits()))
-            return self.commit(self.layers + [Layer(im, text[:20])], len(self.layers))
+            return self.append_layer(text[:20], im)
         self.update_layer(self.index, im=im)
 
     def preview_move(self, dx, dy):

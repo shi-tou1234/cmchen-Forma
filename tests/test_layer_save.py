@@ -7,7 +7,7 @@ from zipfile import ZipFile
 from PIL import Image
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QDialog, QLabel
+from PySide6.QtWidgets import QDialog, QInputDialog, QLabel
 
 from forma.editor import Layer
 from test_ui import app as app, saved_files, wait_for, win as win
@@ -168,6 +168,48 @@ def test_invalid_project_name_and_folder_stay_inline(win, app, tmp_path, monkeyp
     assert not win.tasks.rows and ed.dirty() and panel.isVisible() and not app.activeModalWidget()
 
 
+def test_pasted_layer_name_is_saveable_before_editing(win, app, tmp_path, monkeypatch):
+    ed, _ = edit(win, app, tmp_path)
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("客户\u00a0备注", True))
+    ed.add()
+    assert ed.layers[-1].name == "客户 备注"
+    ed.update_layer(ed.index, opacity=35)
+    overlay = tmp_path / "插图\u00a0一　号.png"
+    Image.new("RGB", (10, 10), "blue").save(overlay)
+    monkeypatch.setattr(QInputDialog, "getInt", lambda *a: (50, True))
+    ed.overlay([str(overlay)])
+    ed.project_button.click()
+    (saved,) = saved_files(win, app, ed.project_save.save)
+    win.import_paths([str(saved)], "image")
+    wait_for(app, lambda: win.reader is None)
+    assert ed.source == str(saved) and ed.layers[-1].name == "插图 一　号"
+    assert ed.layers[-2].name == "客户 备注" and ed.layers[-2].opacity == 35
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("长" * 513, True))
+    ed.add()
+    assert len(ed.layers) == 4 and not ed.dirty() and "512" in win.notice_label.text()
+
+
+def test_multiline_text_keeps_both_lines_when_reopening_project(win, app, tmp_path, monkeypatch):
+    path = tmp_path / "海报.png"
+    Image.new("RGB", (400, 300), "white").save(path)
+    win.dir.setText(str(tmp_path))
+    win.change_dir()
+    win.dispatch([str(path)], "image")
+    ed = win.editor
+    monkeypatch.setattr(QInputDialog, "getMultiLineText", lambda *args: ("第一行\n第二行", True))
+    ed.set_tool("text")
+    ed.perform((10, 10), (10, 10), [])
+    layer = ed.layers[-1]
+    assert layer.name == "第一行 第二行"
+    assert layer.im.getbbox()[3] > 10 + ed.fontsize.value() * 1.5
+    ed.project_button.click()
+    (saved,) = saved_files(win, app, ed.project_save.save)
+    win.import_paths([str(saved)], "image")
+    wait_for(app, lambda: win.reader is None)
+    assert ed.source == str(saved) and ed.layers[-1].name == layer.name
+    assert ed.layers[-1].im.tobytes() == layer.im.tobytes()
+
+
 def test_project_mouse_open_shows_the_save_action_without_a_second_scroll(win, app, tmp_path):
     win.resize(360, 600)
     win.set_motion(True)
@@ -182,6 +224,9 @@ def test_project_mouse_open_shows_the_save_action_without_a_second_scroll(win, a
     assert button.isVisible() and viewport.rect().contains(button.mapTo(viewport, button.rect().bottomRight()))
     assert ed.project_button.hasFocus()
     assert win.width() == 360
+    QTest.keyClick(ed.project_button, Qt.Key_Escape)
+    assert not ed.project_save.isVisible() and ed.project_button.hasFocus()
+    assert ed.dirty() and not win.tasks.rows
 
 
 def test_flattened_export_never_discards_unsaved_project_edits(win, app, tmp_path, monkeypatch):

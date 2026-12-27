@@ -3,8 +3,7 @@
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QLineEdit, QWidget
 
 from .core import output_stem, safe_name
@@ -30,9 +29,6 @@ class ProjectOptions(QWidget):
         layout.addWidget(self.hint)
         self.save = btn("", self.submit, "primary")
         layout.addWidget(self.save)
-        close = QShortcut(QKeySequence("Esc"), self)
-        close.setContext(Qt.WidgetWithChildrenShortcut)
-        close.activated.connect(self.collapse)
 
     def reset(self, src):
         self.recorded = self.submitted  # Ignore completions belonging to the previous canvas.
