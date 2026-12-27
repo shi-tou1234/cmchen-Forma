@@ -21,7 +21,9 @@ class DuplexDialog(QDialog):
     def __init__(self, view, sides):
         super().__init__(view)
         self.setWindowTitle("双面扫描排序")
-        self.view = view
+        # An asynchronous import may finish while this modal dialog is open.
+        self.paths = tuple(view.paths)
+        self.thumbs = view.thumbs
         layout = box(self, m=16, g=10)
         layout.addWidget(lbl("正反面交错排列", "h2"))
         layout.addWidget(lbl("每行是一张纸。排序会调整整个列表，保留选区。", "muted", True))
@@ -35,7 +37,7 @@ class DuplexDialog(QDialog):
             )
         else:
             names = [
-                f"{n} · {len(group)} 页 · {Path(view.paths[group[0][0]]).name}"
+                f"{n} · {len(group)} 页 · {Path(self.paths[group[0][0]]).name}"
                 for n, group in enumerate(sides, 1)
             ]
             self.front = combo(names, int(len(sides[1]) > len(sides[0])))
@@ -99,9 +101,9 @@ class DuplexDialog(QDialog):
                 if side and self.flip.isChecked():
                     rotation = (rotation + 180) % 360
                 self.plan.append([src, page, rotation])
-                icon = QIcon(self.view.thumbs[src, page].transformed(QTransform().rotate(rotation)))
+                icon = QIcon(self.thumbs[src, page].transformed(QTransform().rotate(rotation)))
                 cell = QTableWidgetItem(icon, f"原第 {page + 1} 页")
-                cell.setToolTip(f"{Path(self.view.paths[src]).name} · 原第 {page + 1} 页")
+                cell.setToolTip(f"{Path(self.paths[src]).name} · 原第 {page + 1} 页")
                 cell.setTextAlignment(Qt.AlignVCenter | Qt.AlignLeft)
                 self.preview.setItem(i, side, cell)
         self.summary.setText(

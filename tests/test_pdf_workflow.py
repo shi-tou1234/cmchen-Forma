@@ -182,6 +182,45 @@ def test_duplex_single_stacked_scan_in_forward_order(win, app, tmp_path):
         assert [p.get_text().strip() for p in doc] == ["A", "B", "C", "D", "E", "F"]
 
 
+def test_duplex_cannot_discard_pages_loaded_while_preview_is_open(win, app, tmp_path):
+    first = document(tmp_path, "合扫", ["A", "C", "D", "B"])
+    extra = document(tmp_path, "补充", ["E"])
+    win.dispatch([str(first)], "pdf")
+    view = win.pdf
+    view.folder.setText(str(tmp_path))
+
+    def finish_import(dialog):
+        win.import_paths([str(extra)], "pdf")
+        wait_for(app, lambda: win.reader is None)
+        assert view.pages.count() == 5
+        dialog.apply.click()
+
+    choose_action(view, "双面扫描排序…", finish_import)
+    assert view.pages.count() == 5
+    assert "重新" in win.notice_label.text()
+    (output,) = saved_files(win, app, view.save_btn)
+    with fitz.open(output) as doc:
+        assert [p.get_text().strip() for p in doc] == ["A", "C", "D", "B", "E"]
+
+
+def test_duplex_preview_cannot_reorder_a_replacement_with_the_same_page_count(win, app, tmp_path):
+    first = document(tmp_path, "旧文件", ["A", "C", "D", "B"])
+    new = document(tmp_path, "换一份", ["E", "F", "G", "H"])
+    win.dispatch([str(first)], "pdf")
+    view = win.pdf
+
+    def replace(dialog):
+        win.import_paths([str(new)], "pdf", replace=True)
+        wait_for(app, lambda: win.reader is None)
+        dialog.flip.setChecked(True)
+        assert "旧文件" in dialog.preview.item(0, 0).toolTip()
+        dialog.apply.click()
+
+    choose_action(view, "双面扫描排序…", replace)
+    assert view.paths == [str(new)] and not view.dirty()
+    assert not view.undo_btn.isEnabled()
+
+
 def test_unbalanced_scans_cannot_drop_pages(win, app, tmp_path):
     front = document(tmp_path, "正面", ["A", "C", "E"])
     back = document(tmp_path, "缺页", ["B"])
