@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QComboBox, QWidget
 from . import core
 from .motion import Check
 from .sheets import SEPARATORS
+from .sources import source_key
 from .widgets import box, lbl
 
 
@@ -37,7 +38,7 @@ class CSVOptions(QWidget):
     def set_scope(self, items, target):
         scope = None
         if target in ("xlsx", "xls", "ods", "pdf") and any(i["kind"] == "csv" for i in items):
-            scope = target, tuple((i["path"], i["mtime"]) for i in items)
+            scope = target, tuple(map(source_key, items))
         if scope == self.scope:
             return
         self.scope = scope

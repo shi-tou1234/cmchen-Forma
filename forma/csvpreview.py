@@ -95,12 +95,12 @@ class CSVPreview(PreviewDialog):
         self.retry.show()
 
     def reload(self):
-        self.mtimes.pop(self.path, None)
+        self.versions.pop(self.path, None)
         self.request()
 
     def display(self, result):
         item = result["items"][0]
-        self.mtimes[self.path] = item["mtime"]
+        self.remember(item)
         if not self.separator.currentIndex():
             self.separator.setItemText(0, "自动 · " + SEPARATORS[item["delimiter"]])
         self.raw.setPlainText(item["text"])

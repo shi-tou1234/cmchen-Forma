@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QComboBox, QWidget
 
 from .core import office
 from .sheets import visible_first
+from .sources import source_key
 from .widgets import box, lbl
 
 
@@ -32,7 +33,7 @@ class SheetOptions(QWidget):
     def set_items(self, items):
         if all(len(i.get("worksheets", [])) == 1 and not i.get("hidden_sheets") for i in items):
             items = []
-        scope = tuple((i["path"], i["mtime"]) for i in items)
+        scope = tuple(map(source_key, items))
         if self.scope == scope:
             return
         self.scope = scope

@@ -71,7 +71,7 @@ class ImagePreview(ResultPreview):
 
     def reload(self):
         # A replacement must not silently take the place of a viewed result.
-        self.mtimes.pop(self.path, None)
+        self.versions.pop(self.path, None)
         self.read_image()
 
     def preview_options(self):

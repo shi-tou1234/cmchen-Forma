@@ -4,6 +4,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QWidget
 
 from .motion import Check
+from .sources import source_key
 from .widgets import box, lbl
 
 
@@ -28,7 +29,7 @@ class SlideOptions(QWidget):
     def set_scope(self, items, target):
         scope = None
         if target in ("txt", "md") and any(item["kind"] == "pptx" for item in items):
-            scope = target, tuple((item["path"], item["mtime"]) for item in items)
+            scope = target, tuple(map(source_key, items))
         if self.scope != scope:
             self.scope = scope
             self.notes.setChecked(False)

@@ -227,7 +227,7 @@ class PDFPreview(ResultPreview):
             return
         if not self.password.isHidden():
             self.file_pw = self.password.text()
-        self.mtimes.pop(self.path, None)
+        self.versions.pop(self.path, None)
         self.open_file()
 
     def reset_file(self):

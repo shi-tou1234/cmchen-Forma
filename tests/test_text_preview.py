@@ -98,13 +98,14 @@ def test_file_change_clears_stale_text_and_requires_explicit_retry(win, app, tmp
 
     def inspect(d):
         wait_for(app, lambda: ready(d))
-        old = d.mtimes[str(path)]
+        old = d.versions[str(path)]
+        assert old.mtime == path.stat().st_mtime_ns and old.bytes == 40_000
         path.write_bytes("新数据".encode())
         d.next.click()
         assert not d.body.toPlainText()
         wait_for(app, lambda: ready(d))
         assert "已变更" in d.status.text() and d.retry.isVisible()
-        assert d.mtimes[str(path)] == old and not d.body.isVisible()
+        assert d.versions[str(path)] == old and not d.body.isVisible()
         assert not d.part_bar.isVisible() and not d.query.isVisible()
         key(d, Qt.Key_F5)
         wait_for(app, lambda: ready(d))

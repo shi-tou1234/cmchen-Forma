@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 from .errors import error_text
 from .jobs import run
 from .motion import Button, Card, Tween, transition
+from .sources import source_checks
 
 ICONS = {
     "chevron": "M9 6l6 6-6 6",
@@ -513,11 +514,11 @@ class PreviewReader:
                 self.worker.wait()
                 self.worker = None
 
-    def request_read(self, path, mtime, **options):
+    def request_read(self, path, version, **options):
         self.cancel_read()
         self.pending_read = dict(target="probe", paths=[path], options=options)
-        if mtime is not None:
-            self.pending_read["mtimes"] = [mtime]
+        if version is not None:
+            self.pending_read.update(source_checks([version._asdict()]))
         self.delay.start()
 
     def start_read(self):

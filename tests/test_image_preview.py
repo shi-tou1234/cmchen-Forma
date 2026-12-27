@@ -137,7 +137,7 @@ def test_single_history_image_recovers_in_place_and_rejects_non_image(win, app, 
         path.write_bytes(b"%PDF-1.7\n")
         d.retry.click()
         wait_for(app, lambda: "不是图片" in d.status.text())
-        assert not d.sheet.isVisible() and not d.mtimes
+        assert not d.sheet.isVisible() and not d.versions
         exif = Image.Exif()
         exif[274] = 6
         Image.new("RGB", (120, 80), "teal").save(path, exif=exif)
@@ -146,7 +146,9 @@ def test_single_history_image_recovers_in_place_and_rejects_non_image(win, app, 
         wait_for(app, d.sheet.isVisible)
         assert d.fit.isEnabled() and not d.retry.isVisible()
         assert "80 × 120" in d.status.text() and d.sheet.page.height() == 120
-        assert list(d.mtimes) == [str(path)] and path.read_bytes() == original
+        assert list(d.versions) == [str(path)] and path.read_bytes() == original
+        assert d.versions[str(path)].mtime == path.stat().st_mtime_ns
+        assert d.versions[str(path)].bytes == len(original)
         assert d.width() <= 360 and not d.problem.isVisible()
 
     inspect_preview(win, path, inspect, from_history=True)
@@ -263,7 +265,7 @@ def test_series_can_jump_from_a_missing_first_file_to_the_last_image(win, app, t
         wait_for(app, dialog.sheet.isVisible)
         assert dialog.files.currentIndex() == MAX_PAGES - 1 and not dialog.next.isEnabled()
         assert dialog.sheet.page.toImage().pixelColor(10, 10).name() == "#008080"
-        assert list(dialog.mtimes) == [paths[-1]]
+        assert list(dialog.versions) == [paths[-1]]
         assert dialog.width() <= 360
         QTest.keyClick(dialog, Qt.Key_PageUp)
         assert dialog.position.value() == MAX_PAGES - 1

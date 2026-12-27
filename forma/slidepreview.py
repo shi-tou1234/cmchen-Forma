@@ -4,6 +4,7 @@ from PySide6.QtCore import QSignalBlocker
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QComboBox, QPlainTextEdit, QWidget
 
+from .sources import source_key
 from .widgets import PreviewReader, box, btn, lbl, row
 
 
@@ -50,7 +51,7 @@ class SlidePreview(PreviewReader, QWidget):
         self.hide()
 
     def select(self, item, fmt, options):
-        source = (item["path"], item["mtime"])
+        source = source_key(item)
         if self.source == source and self.format == fmt and self.options == options:
             return
         if self.source != source:

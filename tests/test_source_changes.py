@@ -148,3 +148,139 @@ def test_pdf_workspace_drops_thumbnails_if_a_source_changed_during_the_batch(tmp
 
     with pytest.raises(ValueError, match="已变更"):
         engine.execute(job, tmp_path, after_render)
+
+
+@pytest.mark.parametrize("kind,target", [("csv", "xlsx"), ("xlsx", "csv"), ("pptx", "txt")])
+def test_switching_between_imports_of_the_same_name_never_carries_private_options(
+    win, tmp_path, monkeypatch, kind, target
+):
+    from forma import core
+    from test_csv_import import csv_file
+    from test_sheets import sample
+    from test_slide_text import with_notes
+
+    monkeypatch.setattr(core, "office", lambda: "present")
+    if kind == "csv":
+        path = csv_file(tmp_path, [["001", "2026-12-27"]])
+    elif kind == "xlsx":
+        path = sample(tmp_path)
+    else:
+        path = with_notes(tmp_path)
+    if not path.stat().st_ino:
+        pytest.skip("filesystem does not expose file IDs")
+    job = dict(paths=[path], target="probe")
+    old = engine.execute(job, tmp_path)["items"][0]
+    replace_preserving_time(path, path.read_bytes())
+    latest = engine.execute(job, tmp_path)["items"][0]
+    assert old["mtime"] == latest["mtime"] and old["file_id"] != latest["file_id"]
+    view = win.home
+    view.loaded({"items": [old, latest]}, allow_duplicates=True)
+    view.target.setCurrentIndex(view.outputs.index(target))
+    view.table.selectRow(0)
+    if kind == "csv":
+        panel = view.csv_input
+        panel.separator.setCurrentIndex(1)
+        panel.auto.click()
+    elif kind == "xlsx":
+        panel = view.sheets
+        panel.picker.setCurrentIndex(1)
+    else:
+        panel = view.slides
+        panel.notes.click()
+        panel.hidden.click()
+    assert panel.options()
+    view.table.selectRow(1)
+    assert not panel.options()
+
+
+@pytest.mark.parametrize("suffix", ["txt", "csv", "pdf"])
+def test_preview_needs_explicit_reload_after_replacement_with_matching_mtime(win, app, tmp_path, suffix):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from test_pdf_preview import inspect_preview, sample
+    from test_pdf_retry import completed, manual
+    from test_ui import wait_for
+
+    if suffix == "pdf":
+        path = sample(tmp_path)
+        new = manual(tmp_path, ["New page"]).read_bytes()
+    elif suffix == "csv":
+        path = tmp_path / "样本.csv"
+        path.write_bytes(b"code,value\nA,1\n")
+        new = b"code,value\nB,123\n"
+    else:
+        path = tmp_path / "样本.txt"
+        path.write_bytes(b"x" * 40_000)
+        new = b"new text"
+
+    def inspect(dialog):
+        wait_for(app, lambda: completed(dialog))
+        replace_preserving_time(path, new)
+        if suffix == "csv":
+            dialog.separator.setCurrentIndex(1)
+        else:
+            dialog.next.click()
+        wait_for(app, lambda: completed(dialog))
+        assert dialog.retry.isVisible() and "已变更" in dialog.status.text()
+        QTest.keyClick(dialog, Qt.Key_F5)
+        wait_for(app, lambda: completed(dialog))
+        assert not dialog.retry.isVisible() and path.read_bytes() == new
+        if suffix == "pdf":
+            assert dialog.page.maximum() == 1 and "New page" in dialog.bookmarks.itemText(0)
+        elif suffix == "csv":
+            assert "B,123" in dialog.raw.toPlainText()
+        else:
+            assert dialog.body.toPlainText() == "new text" and dialog.part.maximum() == 1
+
+    inspect_preview(win, path, inspect)
+
+
+def test_sheet_sample_never_reads_cells_from_a_replacement_with_the_same_time(win, app, tmp_path):
+    from test_sheet_preview import select_csv
+    from test_sheets import sample
+    from test_ui import wait_for
+
+    path = sample(tmp_path)
+    view = win.home
+    select_csv(view, path)
+    replace_preserving_time(path, sample(tmp_path, "另一份", hidden_first=True).read_bytes())
+    view.sample_btn.click()
+    display = view.sample
+    wait_for(app, lambda: not display.delay.isActive() and not display.worker)
+    assert "已变更" in display.status.text() and not display.table.rowCount()
+
+
+def test_same_size_image_replacement_stays_hidden_until_explicit_reload(win, app, tmp_path):
+    from PIL import Image
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from test_pdf_preview import inspect_preview
+    from test_pdf_retry import completed
+    from test_ui import wait_for
+
+    first, other = tmp_path / "一.bmp", tmp_path / "二.bmp"
+    Image.new("RGB", (64, 48), "blue").save(first)
+    Image.new("RGB", (64, 48), "red").save(other)
+    assert first.stat().st_size == other.stat().st_size
+    if not first.stat().st_ino:
+        pytest.skip("filesystem does not expose file IDs")
+    win.goto(4)
+    win.tasks.add(dict(title="图像", state="已完成", before=100, note="", paths=[str(first), str(other)]))
+    win.tasks.table.selectRow(0)
+
+    def inspect(dialog):
+        wait_for(app, dialog.sheet.isVisible)
+        assert dialog.sheet.page.toImage().pixelColor(1, 1).name() == "#0000ff"
+        dialog.next.click()
+        wait_for(app, dialog.sheet.isVisible)
+        replace_preserving_time(first, other.read_bytes())
+        dialog.previous.click()
+        wait_for(app, lambda: completed(dialog))
+        assert not dialog.sheet.isVisible() and "已变更" in dialog.status.text()
+        QTest.keyClick(dialog, Qt.Key_F5)
+        wait_for(app, dialog.sheet.isVisible)
+        assert dialog.sheet.page.toImage().pixelColor(1, 1).name() == "#ff0000"
+
+    inspect_preview(win, first, inspect, from_history=True)

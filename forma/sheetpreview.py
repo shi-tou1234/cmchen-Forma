@@ -7,6 +7,7 @@ from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import QAbstractItemView, QComboBox, QTableWidget, QTableWidgetItem, QWidget
 
 from .sheets import SEPARATORS
+from .sources import source_key
 from .widgets import Elided, PreviewReader, box, lbl, row
 
 
@@ -122,7 +123,7 @@ class SheetPreview(PreviewReader, SampleGrid):
         self.hide()
 
     def select(self, item, choice):
-        self.source = (item["path"], item["mtime"])
+        self.source = source_key(item)
         self.csv_input = item["kind"] == "csv"
         self.table.setAccessibleName("CSV 分列预览，只读" if self.csv_input else "工作表数据预览，只读")
         names = item.get("worksheets", []) if choice == "all" else []

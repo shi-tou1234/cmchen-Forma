@@ -1,5 +1,7 @@
 """File metadata shared by import, preview and queued jobs. Never hash or reread whole files."""
 
+from typing import NamedTuple
+
 from .core import require
 from .errors import MISSING, FormaError
 
@@ -15,12 +17,22 @@ def source_info(path, kind=None, *, info=None):
     return dict(kind=kind, path=str(path), bytes=info.st_size, mtime=info.st_mtime_ns, file_id=identity)
 
 
+class FileVersion(NamedTuple):
+    mtime: int
+    bytes: int
+    file_id: str | None
+
+
+def file_version(item):
+    return FileVersion(item["mtime"], item["bytes"], item.get("file_id"))
+
+
 def source_key(item):
-    return item["path"], item["mtime"], item.get("bytes"), item.get("file_id")
+    return item["path"], file_version(item)
 
 
 def require_current(path, item, message=CHANGED):
-    require(source_key(source_info(path)) == source_key(item), message)
+    require(file_version(source_info(path)) == file_version(item), message)
 
 
 def check_batch(paths, items):
