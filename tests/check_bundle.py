@@ -122,8 +122,13 @@ def check_sheets(root):
         with Path(path).open(encoding="utf-8-sig", newline="") as stream:
             rows = list(csv.reader(stream))
         assert rows == [[f"{month:02}{row:03}", "复核,记录\n下一行", str(-row), ""] for row in range(120)]
+    saved = run(dict(paths=[outputs[-1]], target="probe", options=dict(view="preview", csv_only=True)))
+    item = saved["items"][0]
+    assert item["sample"]["rows"] == preview["rows"] and item["sample"]["more_rows"]
+    assert item["delimiter"] == "," and not item["more_text"] and not saved["previews"]
+    assert item["text"] == Path(outputs[-1]).read_bytes().decode("utf-8-sig")
     assert source.read_bytes() == original
-    print("XLSX sample and 12 visible CSVs OK", flush=True)
+    print("XLSX sample, 12 visible CSVs and saved CSV grid + raw text OK", flush=True)
 
 
 def check(exe, root):
