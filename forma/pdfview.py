@@ -16,6 +16,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QBoxLayout,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -37,6 +38,7 @@ from .widgets import (
     box,
     btn,
     combo,
+    focus_input,
     fold,
     lbl,
     panel,
@@ -127,6 +129,22 @@ class Sheet(QWidget):
         painter.end()
 
 
+class PageList(QListWidget):
+    def resizeEvent(self, event):
+        item = self.currentItem()
+        # Keep a visible current page in view when the window loses height.
+        # Do not undo a user's scroll to another part of the document.
+        old_height = event.oldSize().height()
+        follow = (
+            item is not None
+            and event.size().height() < old_height
+            and 0 <= self.visualItemRect(item).top() < old_height
+        )
+        super().resizeEvent(event)
+        if follow:
+            self.scrollToItem(item)
+
+
 class PDFView(QWidget):
     def __init__(self, host):
         super().__init__()
@@ -135,6 +153,7 @@ class PDFView(QWidget):
         self.items = []
         self.thumbs = {}
         self.photo_rows = set()
+        self.tiff_rows = set()
         self.ink = []
         self.marked_pages = set()
         self.cached = None
@@ -143,24 +162,20 @@ class PDFView(QWidget):
         self.preview_error = None
         lay = box(self)
         self.count = Counter()
+        self.count.hide()
+        self.heading = row(lbl("整理 PDF", "title"), None, self.count, g=2)
         self.clearbtn = btn("换一份", lambda: host.choose("pdf", True))
         self.addbtn = btn("添加文件", lambda: host.choose("pdf"), pic="plus")
-        lay.addWidget(
-            row(
-                lbl("整理 PDF", "title"),
-                None,
-                self.count,
-                self.clearbtn,
-                self.addbtn,
-            )
-        )
+        lay.addWidget(row(self.heading, self.clearbtn, self.addbtn))
         self.empty = host.drop("打开 PDF 或图片", "拖动缩略图排序，选页后可旋转、删除或单独提取。", "pdf")
         lay.addWidget(self.empty, 1)
-        self.work = Panes(["选页", "预览", "格式与保存"], 675, 1)
+        self.work = Panes(["选页", "预览", "格式与保存"], 710, 1)
         side, left = panel(8)
-        side.setFixedWidth(165)
         self.renumber = True
-        self.pages = QListWidget()
+        self.pages = PageList()
+        self.pages.setObjectName("pdfPages")
+        self.pages.setAccessibleName("PDF 页面缩略图")
+        self.pages.setAccessibleDescription("按 Ctrl 加上下方向键预览其他页，按 Ctrl 加空格切换当前页的选中状态。")
         for signal in (
             self.pages.model().rowsInserted,
             self.pages.model().rowsRemoved,
@@ -174,16 +189,18 @@ class PDFView(QWidget):
         self.pages.currentRowChanged.connect(self.selected)
         self.pages.model().rowsAboutToBeMoved.connect(lambda *args: self.checkpoint())
         self.pages.model().rowsMoved.connect(lambda *args: QTimer.singleShot(0, self.selected))
+        self.pages.itemSelectionChanged.connect(self.dismiss_selection)
         self.pages.itemSelectionChanged.connect(self.update_count)
         self.pick_more = btn("更多", self.show_selection_menu, "link")
         self.pick_more.setToolTip("按奇偶、来源选页或调整页序")
         self.pick = row(btn("全选", self.pages.selectAll, "link"), None, btn("反选", self.invert, "link"), self.pick_more, g=3)
         left.addWidget(self.pick)
         self.page_range = QLineEdit()
+        self.page_range.setAccessibleName("按页码选择页面")
         self.page_range.setMaxLength(2048)
         self.page_range.setMinimumWidth(0)
         self.page_range.setPlaceholderText("1-5,8")
-        self.page_range.setToolTip("按当前顺序输入页码，例如 1-5,8,12-20，按回车选中")
+        self.page_range.setToolTip("Ctrl + G 选页。按当前顺序输入页码，例如 1-5,8,12-20，按回车选中。")
         self.page_range.returnPressed.connect(self.select_range)
         self.range_bar = row(self.page_range, btn("选页", self.select_range, "link"))
         left.addWidget(self.range_bar)
@@ -196,7 +213,8 @@ class PDFView(QWidget):
         self.down = btn("下移", lambda: self.move(1))
         self.movebar = row(self.up, self.down)
         left.addWidget(self.movebar)
-        self.work.add(side, 165)
+        # Leave room for a landscape thumbnail, three digits and the scrollbar.
+        self.work.add(side, 196)
         mid = QWidget()
         center = box(mid)
         self.undo_btn = btn("撤销", self.undo, "", "undo")
@@ -223,6 +241,7 @@ class PDFView(QWidget):
         r = box(settings, g=9)
         r.addWidget(lbl("保存为", "h2"))
         self.target = combo([destination(t, ["pdf"]) for t in PDFOUT])
+        self.target.setAccessibleName("保存格式")
         self.target.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         r.addWidget(self.target)
         self.only = Check("只保存选中的页面")
@@ -231,6 +250,7 @@ class PDFView(QWidget):
         self.split.changed.connect(self.update_count)
         r.addWidget(self.split)
         self.ocr = combo(["自动识别扫描页中的文字", "只读取能选中的文字", "重新识别每一页"])
+        self.ocr.setAccessibleName("文字识别方式")
         self.ocr.currentIndexChanged.connect(self.target_changed)
         r.addWidget(self.ocr)
         self.compress = Check("减小 PDF 大小")
@@ -239,7 +259,9 @@ class PDFView(QWidget):
         self.searchable.toggled.connect(self.changed)
         r.addWidget(self.searchable)
         self.quality = spin(85, 100, " %", 1)
+        self.quality.setAccessibleName("画质")
         self.dpi = spin(144, 600, " dpi", 36)
+        self.dpi.setAccessibleName("清晰度")
         self.res = row("清晰度", self.dpi)
         self.qual = row("画质", self.quality)
         r.addWidget(self.res)
@@ -250,6 +272,7 @@ class PDFView(QWidget):
         self.scope.setChecked(True)
         tools.addWidget(self.scope)
         self.margin = spin(0, 2000, " 毫米")
+        self.margin.setAccessibleName("四边各裁掉的宽度")
         tools.addWidget(row("四边各裁掉", self.margin))
         self.water = QLineEdit()
         self.water.setPlaceholderText("文字水印 · 页面中间")
@@ -258,6 +281,7 @@ class PDFView(QWidget):
         self.stamp.setReadOnly(True)
         self.stamp.setPlaceholderText("图片水印 · 右下角")
         self.stamp_clear = btn("移除", self.stamp.clear, "link")
+        self.stamp_clear.setAccessibleName("移除图片水印")
         self.stamp_clear.hide()
         tools.addWidget(row(self.stamp, btn("选图", self.select_stamp), self.stamp_clear))
         self.note = QLineEdit()
@@ -270,11 +294,13 @@ class PDFView(QWidget):
             field.setClearButtonEnabled(True)
         self.sign = btn("手写签名", self.signature)
         self.clear_sign = btn("移除", self.remove_signature, "link")
+        self.clear_sign.setAccessibleName("移除手写签名")
         self.clear_sign.hide()
         tools.addWidget(row(self.sign, self.clear_sign))
         self.advanced = advanced
         self.toggle = fold(r, "裁剪、水印、批注和签名", advanced)
         self.protect = combo(["不设密码", "设置打开密码"])
+        self.protect.setAccessibleName("PDF 打开密码设置")
         self.newpw = QLineEdit()
         self.newpw.setEchoMode(QLineEdit.Password)
         self.newpw.setPlaceholderText("请输入新的打开密码")
@@ -286,6 +312,7 @@ class PDFView(QWidget):
         self.folder = Location(host)
         r.addWidget(row(self.folder, btn("更改", lambda: host.browse(self.folder), "link")))
         self.name = QLineEdit()
+        self.name.setAccessibleName("保存文件名")
         self.name.setPlaceholderText("文件名，可留空")
         r.addWidget(self.name)
         r.addStretch()
@@ -307,6 +334,7 @@ class PDFView(QWidget):
         self.timer.timeout.connect(self.full_page)
         for key, fn in [
             ("Delete", self.delete),
+            ("Ctrl+G", self.focus_range),
             ("Ctrl+R", self.rotate),
             ("Ctrl+S", self.save),
             ("Ctrl+Z", self.undo),
@@ -326,6 +354,7 @@ class PDFView(QWidget):
             field.textChanged.connect(self.changed)
         self.margin.valueChanged.connect(self.changed)
         self.scope.toggled.connect(self.pin_selection)
+        self.only.toggled.connect(self.dismiss_selection)
         self.only.toggled.connect(self.changed)
         self.target_changed()
 
@@ -565,6 +594,7 @@ class PDFView(QWidget):
                 self.pages.addItem(self.entry(offset + i, j, 0))
         self.work.show()
         self.empty.hide()
+        self.count.show()
         self.clearbtn.show()
         self.addbtn.show()
         if fresh:
@@ -596,14 +626,15 @@ class PDFView(QWidget):
         if self.pages.count() < 2:
             return
         original = self.plan()
-        if all(self.items[ref[0]]["kind"] != "pdf" for ref in original):
+        sources = {ref[0] for ref in original}
+        if all(self.items[i]["kind"] != "pdf" and self.items[i]["count"] == 1 for i in sources):
             sides = [original]
         else:
             groups = {}
             for ref in original:
                 groups.setdefault(ref[0], []).append(ref)
             if len(groups) > 2:
-                return self.host.message("请使用一叠图片、一份合扫 PDF，或正面和背面各一个文件。")
+                return self.host.message("请使用一叠单页图片、一份合扫文件，或正面和背面各一个文件。")
             sides = [groups[i] for i in sorted(groups)]
         dialog = DuplexDialog(self, sides)
         if dialog.exec():
@@ -620,6 +651,11 @@ class PDFView(QWidget):
             plan[i] = ref
         self.reorder(plan)
 
+    def focus_range(self):
+        if self.pages.count() > 1:
+            self.work.select(0)
+            focus_input(self.page_range)
+
     def select_range(self):
         pages = self.pages
         rows = set()
@@ -628,11 +664,14 @@ class PDFView(QWidget):
             if match:
                 first, last = int(match[1]), int(match[2] or match[1])
             if not match or not 1 <= first <= last <= pages.count():
-                self.page_range.selectAll()
-                self.host.message(f"页码须在 1 到 {pages.count()} 之间，例如 1-3,5")
+                focus_input(self.page_range)
+                example = "1-3,5" if pages.count() >= 5 else "1-2"
+                self.host.message(f"页码须在 1 到 {pages.count()} 之间，例如 {example}")
                 return
             rows.update(range(first - 1, last))
         self.choose_rows(rows)
+        if self.page_range.hasFocus():
+            pages.setFocus(Qt.ShortcutFocusReason)
 
     def choose_rows(self, rows):
         if not rows:
@@ -645,11 +684,17 @@ class PDFView(QWidget):
         pages.selectionModel().select(chosen, QItemSelectionModel.ClearAndSelect)
         pages.setCurrentRow(min(rows), QItemSelectionModel.NoUpdate)
         self.page_range.clear()
+        if self.host.notice.isVisible() and not self.host.dismiss.isActive():
+            return  # Keep a pending import or cancellation action available.
         count = len(pages.selectedIndexes())
         if self.only.isChecked():
-            self.host.message(f"只保存所选的 {count} 页")
+            self.host.message(f"只保存所选的 {count} 页", owner=pages)
         else:
-            self.host.message(f"已选 {count} 页", "只保存所选页", lambda: self.only.setChecked(True))
+            self.host.message(f"已选 {count} 页", "只保存所选页", lambda: self.only.setChecked(True), owner=pages)
+
+    def dismiss_selection(self):
+        if self.host.notice_owner is self.pages:
+            self.host.close_notice()
 
     def invert(self):
         model = self.pages.model()
@@ -714,6 +759,8 @@ class PDFView(QWidget):
         self.selected()
 
     def order_changed(self, *_):
+        if not self.renumber:
+            self.dismiss_selection()
         self.renumber = True
 
     def update_count(self):
@@ -735,12 +782,16 @@ class PDFView(QWidget):
         if scoped or self.renumber:
             if self.renumber:
                 self.photo_rows.clear()
+                self.tiff_rows.clear()
             for i in range(total):
                 item = self.pages.item(i)
                 if scoped and self.marked(item):
                     marked.append(i + 1)
                 if self.renumber:
-                    if self.items[item.data(Qt.UserRole)[0]]["kind"] != "pdf":
+                    kind = self.items[item.data(Qt.UserRole)[0]]["kind"]
+                    if kind == "tiff":
+                        self.tiff_rows.add(i)
+                    elif kind != "pdf":
                         self.photo_rows.add(i)
                     title = f"第 {i + 1} 页"
                     if item.text() != title:
@@ -775,9 +826,11 @@ class PDFView(QWidget):
         self.save_btn.setEnabled(split_ok and (not only or bool(n)) and not (pinned and not marked) and not outside)
         warnings = []
         if only and not n:
-            warnings.append("请在左侧选择要保存的页面。")
-        if self.photo_rows and (not only or self.photo_rows & rows):
-            warnings.append("图片按 144 dpi 放入，每张一页，多帧只取首帧。")
+            warnings.append("请选择要保存的页面。")
+        if self.photo_rows and (not only or not self.photo_rows.isdisjoint(rows)):
+            warnings.append("图片按 144 dpi 放入，动图只取首帧。")
+        if self.tiff_rows and (not only or not self.tiff_rows.isdisjoint(rows)):
+            warnings.append("TIFF 按 144 dpi 逐页放入。")
         if self.pw and (not editing or self.protect.currentIndex() == 2):
             warnings.append("保存后无需密码即可打开。")
         if editing and self.searchable.isChecked():
@@ -787,7 +840,7 @@ class PDFView(QWidget):
                 if not pinned:
                     warnings.append("修改会应用到所有保存的页面。")
                 elif not marked:
-                    warnings.append("没有可修改的页面，请在左侧选页。")
+                    warnings.append("没有可修改的页面，请重新选页。")
                 elif outside and n:
                     warnings.append("选中的页面没有这些修改。请重新选页，或将修改移到所选页。")
                 else:
@@ -842,7 +895,9 @@ class PDFView(QWidget):
                 paths=[str(self.paths[i])],
                 mtimes=[self.items[i]["mtime"]],
                 target="probe",
-                options=dict(view="page", page=j, pw=self.pw, rotation=r, changes=opts),
+                options=dict(
+                    view="page", page=j, source_count=self.items[i]["count"], pw=self.pw, rotation=r, changes=opts
+                ),
             ),
             60,
         )
@@ -893,8 +948,7 @@ class PDFView(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.count.setVisible(self.width() > 465)
-        self.count.setToolTip(self.count.text())
+        self.heading.layout().setDirection(QBoxLayout.TopToBottom if self.width() <= 465 else QBoxLayout.LeftToRight)
 
     def show_zoom(self):
         zoom = self.sheet.zoom

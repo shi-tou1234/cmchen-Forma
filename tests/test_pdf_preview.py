@@ -72,7 +72,10 @@ def test_preview_navigates_encrypted_results_without_saving_password(win, app, t
         QTest.keyClick(dialog, Qt.Key_PageDown)
         wait_for(app, lambda: color() == "#0000ff")
         assert not dialog.next.isEnabled()
-        dialog.page.setValue(1)
+        QTest.keyClick(dialog, Qt.Key_G, Qt.ControlModifier)
+        assert dialog.page.hasFocus()
+        QTest.keyClicks(dialog.page, "1")
+        QTest.keyClick(dialog.page, Qt.Key_Return)
         wait_for(app, lambda: color() == "#ff0000")
         assert not dialog.previous.isEnabled()
 

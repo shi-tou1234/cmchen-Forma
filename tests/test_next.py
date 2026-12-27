@@ -62,6 +62,40 @@ def test_scope_feedback_and_comparison(win, app, tmp_path, monkeypatch):
         assert max(im.size) == 64
 
 
+def test_rename_preview_matches_numbered_long_copies(win, app, tmp_path):
+    from tempfile import TemporaryDirectory
+
+    paths = [tmp_path / f"{letter}.png" for letter in ("A", "B")]
+    for i, path in enumerate(paths):
+        Image.new("RGB", (22, 17), (10, i * 42, 60)).save(path)
+    home = win.home
+    home.open(paths)
+    shown = []
+    prefix = "表" * 150
+    with TemporaryDirectory(prefix="Forma-") as out:
+        home.folder.setText(out)
+        keep = Path(out) / (prefix + "A-0001.png")
+        keep.write_bytes(b"previous")
+
+        def accept():
+            dialog = QApplication.activeModalWidget()
+            dialog.number.setChecked(False)
+            dialog.fields[0].setText(prefix)
+            dialog.fields[1].setText("-0001")
+            shown.extend(name for _, name in dialog.preview.rows)
+            if dialog.save.isEnabled():
+                dialog.save.click()
+            else:
+                dialog.reject()
+
+        QTimer.singleShot(40, accept)
+        renamed = saved_files(win, app, home.rename_btn)
+        assert len(shown) == 2 and shown[0].endswith("A-0001 (2).png")
+        assert shown == [path.name for path in renamed]
+        assert keep.read_bytes() == b"previous"
+        assert all(a.read_bytes() == b.read_bytes() for a, b in zip(paths, renamed, strict=True))
+
+
 def test_rename_and_overlap(win, app, tmp_path):
     paths = [tmp_path / f"照片{i}.png" for i in range(2)]
     for p in paths:

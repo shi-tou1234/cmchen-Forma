@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from .pdfview import Sheet
-from .widgets import Worker, box, btn, combo, lbl, open_folder, row, spin
+from .widgets import Worker, box, btn, combo, focus_input, lbl, open_folder, row, spin
 
 
 class PDFPreview(QDialog):
@@ -67,6 +67,7 @@ class PDFPreview(QDialog):
         layout.addWidget(row(self.query, self.find_btn, self.text_btn))
         self.page = spin(1, item["count"], "", 1)
         self.page.setAccessibleName("预览页码")
+        self.page.setToolTip("Ctrl + G 输入页码，按回车跳转")
         self.page.setMinimumWidth(76)
         self.previous = btn("上一页", self.page.stepDown)
         self.next = btn("下一页", self.page.stepUp)
@@ -105,7 +106,8 @@ class PDFPreview(QDialog):
         for key, fn in [
             ("PgUp", self.page.stepDown),
             ("PgDown", self.page.stepUp),
-            ("Ctrl+F", self.focus_query),
+            ("Ctrl+F", lambda: focus_input(self.query)),
+            ("Ctrl+G", lambda: focus_input(self.page)),
             ("F3", lambda: self.jump(1)),
             ("Shift+F3", lambda: self.jump(-1)),
         ]:
@@ -177,10 +179,6 @@ class PDFPreview(QDialog):
             self.page.setEnabled(False)
         self.total.setText("/ … 页")
         self.request()
-
-    def focus_query(self):
-        self.query.setFocus()
-        self.query.selectAll()
 
     def edit_query(self):
         self.find_btn.setEnabled(bool(self.query.text().strip()))

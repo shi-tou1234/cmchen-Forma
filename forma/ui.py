@@ -41,6 +41,8 @@ from .core import (
     ENGINES,
     IMAGE,
     MAX_PACK_FILES,
+    MAX_PAGES,
+    MAX_WORKSPACE_PAGES,
     PDF_EXPORTS,
     PDF_INPUTS,
     RASTER,
@@ -277,6 +279,15 @@ class Cover(QLabel):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.fit()
+
+
+def multipage_tiff(item):
+    return item["kind"] == "tiff" and item.get("animated", False)
+
+
+def minimum_pages(items):
+    # Locked PDFs contribute at least one page until the worker checks the real count.
+    return sum(item.get("count") or 1 for item in items)
 
 
 class Convert(QWidget):
@@ -645,6 +656,8 @@ class Convert(QWidget):
             info = k.upper()
             if item.get("locked"):
                 info = "有密码"
+            elif k == "tiff" and item.get("count", 0) > MAX_PAGES:
+                info = f"超过 {MAX_PAGES} 页"
             elif item.get("count"):
                 info = f"{item['count']} 页"
             elif item.get("dims"):
@@ -712,7 +725,7 @@ class Convert(QWidget):
         default = self.intent or (self.whole_target if len(active) == len(self.items) else None) or previous
         if self.intent == "compress" and all(k in IMAGE for k in kinds):
             default = "webp" if any(i.get("alpha") for i in active) else "jpg"
-            if any(i.get("animated") for i in active):
+            if any(i.get("animated") and i["kind"] != "tiff" for i in active):
                 default = "gif"
             self.quality.setValue(78)
         elif default not in self.outputs:
@@ -720,6 +733,8 @@ class Convert(QWidget):
                 default = "jpg"
             elif len(kinds) == 1 and kinds[0] == "gif":
                 default = "gif"
+            elif len(active) == 1 and multipage_tiff(active[0]):
+                default = "pdf"
             elif kinds == ["pdf"]:
                 default = "docx"
         if self.outputs:
@@ -749,16 +764,19 @@ class Convert(QWidget):
         if self.display_target != t:
             transition(self.options.viewport(), -4)
             self.display_target = t
-        self.start.setEnabled(bool(t))
         self.scope.setText(f"已选 {n} 个文件" if subset else "待处理文件")
         self.allbtn.setVisible(subset)
         self.removebtn.setVisible(subset)
         self.clearbtn.setVisible(not subset)
         self.clearbtn.setText("移出文件" if total == 1 else "清空列表")
-        arrange = kinds <= PDF_INPUTS and ("pdf" in kinds or t == "merge")
+        has_scan = any(map(multipage_tiff, active))
+        arrange = kinds <= PDF_INPUTS and ("pdf" in kinds or t == "merge" or (has_scan and t == "pdf"))
+        page_count = minimum_pages(active) if arrange else 0
         self.inspectbtn.setVisible(arrange or n == 1)
+        self.inspectbtn.setEnabled(page_count <= MAX_WORKSPACE_PAGES)
         self.password.setPlaceholderText("输入打开密码" if n == 1 else "输入这些 PDF 共用的密码")
-        self.inspectbtn.setText("整理 PDF 页面" if arrange else "编辑图片" if imgs else "预览文档")
+        inspect = "编辑第一页" if has_scan else "编辑图片" if imgs else "预览文档"
+        self.inspectbtn.setText("整理 PDF 页面" if arrange else inspect)
         self.name.setPlaceholderText("文件名，可留空" if group or n == 1 else "统一命名，可留空")
         locked = any(i.get("locked") for i in active)
         self.password.setVisible(locked)
@@ -795,6 +813,8 @@ class Convert(QWidget):
             msg = "只提取文档里的图片。要保存整页，请选「每页转成 PNG 图片」。"
         elif t == "split":
             msg = "每份自动编号。指定在哪几页后拆分，请到「整理 PDF」。"
+        elif t == "frames" and kinds == {"tiff"}:
+            msg = f"将按顺序保存 {minimum_pages(active)} 张 PNG 图片，自动编号。"
         elif t == "frames" or (not imgs and t in RASTER):
             msg = "自动按顺序编号，分别保存。"
         elif t == "docx" and pdf:
@@ -810,6 +830,18 @@ class Convert(QWidget):
         if t in ("pdf", "png", "jpg") and kinds <= set(COM_APPS["ms"]):
             engines = {ENGINES[key] for k in kinds if (key := renderer(k, self.host.engine))}
             msg = "  ·  ".join(filter(None, (msg, " / ".join(sorted(engines)))))
+        over_merge = t == "merge" and page_count > MAX_PAGES
+        over_file = (pdfout or t == "frames") and any((i.get("count") or 0) > MAX_PAGES for i in active)
+        self.start.setEnabled(bool(t) and not (over_merge or over_file))
+        if over_merge:
+            msg = f"合并后超过 {MAX_PAGES} 页，请减少所选文件或分别保存。"
+        elif over_file:
+            msg = f"单份文件最多处理 {MAX_PAGES} 页，请先拆小或移出超限文件。"
+        else:
+            if pdfout and has_scan:
+                msg += "多页 TIFF 将保留全部页面。"
+            if page_count > MAX_WORKSPACE_PAGES:
+                msg += f"整理 PDF 最多 {MAX_WORKSPACE_PAGES} 页，请用转换页直接保存。"
         self.msg.setText(msg)
         self.msg.setVisible(bool(msg))
         warnings = []
@@ -819,7 +851,14 @@ class Convert(QWidget):
             )
         if imgs and t in ("jpg", "bmp") and any(i.get("alpha") for i in active):
             warnings.append("透明区域会变白，选 PNG 可保留透明背景。")
-        if any(i.get("animated") and not (i["kind"] == "gif" and t in ("frames", "gif")) for i in active):
+        if not pdfout and t != "frames" and has_scan:
+            alternative = (
+                f"要保留每一页，请选「{destination('frames', kinds)}」。"
+                if "frames" in self.outputs else "请单独选择 TIFF 逐页导出。"
+            )
+            warnings.append("多页 TIFF 只取第一页。" + alternative)
+        animations = {i["kind"] for i in active if i.get("animated") and i["kind"] != "tiff"}
+        if animations and not (animations == {"gif"} and t in ("frames", "gif")):
             warnings.append("多帧图片只会保留第一帧。")
         if self.password.isHidden():
             self.password.clear()
@@ -909,9 +948,12 @@ class Convert(QWidget):
         if not active:
             return
         item = active[0]
-        if len(active) == 1 and item["kind"] in IMAGE:
+        scan_pdf = multipage_tiff(item) and self.target.currentData() in ("pdf", "merge")
+        if len(active) == 1 and item["kind"] in IMAGE and not scan_pdf:
             self.host.import_paths([item["path"]], "image")
         elif all(it["kind"] in PDF_INPUTS for it in active):
+            if minimum_pages(active) > MAX_WORKSPACE_PAGES:
+                return self.host.message(f"整理 PDF 最多 {MAX_WORKSPACE_PAGES} 页，请减少所选文件或直接转换。")
             self.host.import_paths([it["path"] for it in active], "pdf", True, self.password.text())
         else:
             preview(self, item["path"])
@@ -1359,6 +1401,7 @@ class Window(QMainWindow):
         notice.addWidget(self.notice_icon)
         self.notice_action = btn("", self.activate_notice, "link")
         self.notice_fn = None
+        self.notice_owner = None
         notice.addWidget(self.notice_label, 1)
         notice.addWidget(self.notice_action)
         self.notice_close = btn("关闭", self.close_notice, "quiet")
@@ -1705,7 +1748,7 @@ class Window(QMainWindow):
         ink = ("#ffb081" if dark else "#b24c22") if key == "error" else ("#8addbc" if dark else "#146553")
         return icon(key, ink)
 
-    def message(self, text, action="", fn=None, timeout=6500, details=""):
+    def message(self, text, action="", fn=None, timeout=6500, details="", *, owner=None):
         if details:
             action = "查看原因"
             fn = lambda: warn(self, details)
@@ -1727,6 +1770,7 @@ class Window(QMainWindow):
         self.notice_action.setText(action)
         self.notice_action.setVisible(bool(action))
         self.notice_fn = fn
+        self.notice_owner = owner
         self.notice.show()
         self.status.setEnabled(False)
         self.notice.raise_()
@@ -1738,6 +1782,7 @@ class Window(QMainWindow):
 
     def close_notice(self):
         self.dismiss.stop()
+        self.notice_owner = None
         if self.notice.isVisible():
             transition(self.bar, 4)
         self.notice.hide()
