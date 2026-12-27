@@ -220,6 +220,7 @@ def test_input_grid_and_export_follow_the_selected_separator(win, app, tmp_path,
 
 def test_calc_inference_and_manual_separator_reset_when_scope_changes(win, tmp_path, monkeypatch):
     monkeypatch.setattr(core, "office", lambda: "present")
+    win.set_motion(True)
     first = csv_file(tmp_path, [["001", "2027-01-02"]], name="甲")
     second = csv_file(tmp_path, [["010", "1.02"]], name="乙")
     view = win.home
@@ -228,6 +229,7 @@ def test_calc_inference_and_manual_separator_reset_when_scope_changes(win, tmp_p
     assert not view.sample_btn.isVisible() and not panel.options() and panel.auto.isVisible()
     panel.separator.setCurrentIndex(panel.separator.findData(";"))
     panel.auto.click()
+    assert panel.auto.amount == 1
     assert "前导零" in panel.hint.text() and "Calc" in view.review.text()
     jobs = []
     monkeypatch.setattr(win, "enqueue", jobs.extend)
@@ -237,11 +239,12 @@ def test_calc_inference_and_manual_separator_reset_when_scope_changes(win, tmp_p
         assert entry["options"]["csv_auto_types"] and entry["options"]["csv_delimiter"] == ";"
     view.table.selectRow(0)
     assert not panel.options() and not panel.auto.isChecked()
+    assert panel.auto.amount == 0 and "按文本" in view.review.text()
     panel.auto.click()
     view.target.setCurrentIndex(view.outputs.index("ods"))
     assert panel.auto.isHidden() and not panel.options()
     view.target.setCurrentIndex(view.outputs.index("xlsx"))
-    assert not panel.options()
+    assert not panel.options() and panel.auto.amount == 0
 
 
 def test_auto_type_toggle_keeps_the_source_grid_and_selected_cell(win, app, tmp_path, monkeypatch):

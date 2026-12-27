@@ -41,7 +41,8 @@ class CSVOptions(QWidget):
         if scope == self.scope:
             return
         self.scope = scope
-        with QSignalBlocker(self.auto), QSignalBlocker(self.separator):
+        # Let Check update its mark. Only notify the parent after both controls reset.
+        with QSignalBlocker(self):
             self.auto.setChecked(False)
             self.separator.setCurrentIndex(0)
             self.separator.setItemText(0, "逐份自动识别" if len(items) > 1 else "自动识别")
