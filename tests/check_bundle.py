@@ -130,10 +130,13 @@ def check(exe, root):
     mixed = run(dict(paths=[src, searchable], name="图文合并", target="merge", folder=str(root)))
     preview = run(
         dict(
-            paths=mixed["paths"], target="probe", options={"view": "preview", "query": "2026", "find": True}
+            paths=mixed["paths"],
+            target="probe",
+            options={"view": "preview", "query": "2026", "find": True, "include_text": True},
         )
     )
     assert preview["items"][0]["matches"] == [1] and preview["items"][0]["page"] == 1
+    assert "2026" in preview["items"][0]["text"] and not preview["items"][0]["text_truncated"]
     with Image.open(BytesIO(preview["previews"]["image"])) as im:
         im.verify()
     sources = [src, searchable]
