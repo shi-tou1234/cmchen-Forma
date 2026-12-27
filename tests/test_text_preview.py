@@ -136,6 +136,28 @@ def test_new_query_supersedes_a_slow_search_and_closing_cancels_pending_work(win
     inspect_preview(win, path, inspect)
 
 
+def test_repeated_enter_during_lookup_cannot_reset_the_search_to_the_first_hit(win, app, tmp_path):
+    path = tmp_path / "样本.md"
+    path.write_bytes(b"report\nsecond report\nthird report")
+
+    def inspect(d):
+        wait_for(app, lambda: ready(d))
+        d.query.setText("report")
+        key(d.query, Qt.Key_Return)
+        wait_for(app, lambda: ready(d))
+        assert d.match == [0, 6]
+        key(d.query, Qt.Key_Return)
+        key(d.query, Qt.Key_Return)
+        wait_for(app, lambda: ready(d))
+        assert d.match == [14, 20] and d.next_match.isEnabled()
+        key(d.body, Qt.Key_F3, Qt.ShiftModifier)
+        key(d.body, Qt.Key_F3, Qt.ShiftModifier)
+        wait_for(app, lambda: ready(d))
+        assert d.match == [0, 6] and d.previous_match.isEnabled()
+
+    inspect_preview(win, path, inspect)
+
+
 def test_renamed_text_series_bypasses_file_picker_and_recovers_missing_first(win, app, tmp_path, monkeypatch):
     first, second = tmp_path / "记录一.txt", tmp_path / "记录二.md"
     second.write_bytes("# 文件二\n资料复核".encode())

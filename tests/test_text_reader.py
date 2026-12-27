@@ -139,3 +139,20 @@ def test_repeated_search_returns_only_one_location_and_a_bounded_text_window(tmp
     assert item["match"] == [999_995, 999_996]
     assert item["part"] == 34 and item["line"] == 1
     assert "matches" not in item and len(item["text"]) == 10_000
+
+
+def test_replacement_during_read_cannot_be_shown_as_the_original_version(tmp_path, monkeypatch):
+    from forma import textreader
+
+    path = tmp_path / "归档.txt"
+    path.write_bytes(b"first")
+    read_text = textreader.read_text
+
+    def replace_while_reading(src):
+        text = read_text(src)
+        src.write_bytes(b"updated")
+        return text
+
+    monkeypatch.setattr(textreader, "read_text", replace_while_reading)
+    with pytest.raises(ValueError, match="已变更"):
+        read(path, query="first")

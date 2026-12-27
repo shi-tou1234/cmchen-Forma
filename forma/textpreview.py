@@ -119,10 +119,13 @@ class TextPreview(PreviewDialog):
         else:
             self.search_buttons()
 
-    def search_buttons(self):
-        self.previous_match.setEnabled(bool(self.query.text()))
-        self.next_match.setEnabled(bool(self.query.text()))
-        self.next_match.setText("下一处" if self.match else "查找")
+    def search_buttons(self, *, finding=False):
+        # A repeat before the new offset arrives would restart from the part boundary.
+        enabled = bool(self.query.text()) and not finding
+        self.previous_match.setEnabled(enabled)
+        self.next_match.setEnabled(enabled)
+        continuing = finding and "offset" in self.requested
+        self.next_match.setText("下一处" if self.match or continuing else "查找")
 
     def find(self, backward):
         query = self.query.text()
@@ -139,7 +142,7 @@ class TextPreview(PreviewDialog):
         self.shifted = False
         self.body.clear()
         self.body.setExtraSelections([])
-        self.search_buttons()
+        self.search_buttons(finding=bool(options))
         self.previous.setEnabled(self.part.value() > 1)
         self.next.setEnabled(self.part.value() < self.part.maximum())
         self.set_feedback(False)

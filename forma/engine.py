@@ -99,6 +99,8 @@ def probe(paths, opts, work, progress):
         require(mode == "preview" and len(paths) == 1, "每次预览一份文本。")
         item = source_info(paths[0], "txt")
         item.update(read_part(paths[0], opts))
+        current = paths[0].stat()
+        require(current.st_mtime_ns == item["mtime"] and current.st_size == item["bytes"], "文本已变更，请重新读取。")
         return {"items": [item]}
     if mode == "pdf":
         return pdf_thumbnails(paths, opts, work, progress)
