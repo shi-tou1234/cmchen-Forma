@@ -1,0 +1,120 @@
+"""Forma v1. A small manifest and fixed-size, bottom-to-top RGBA planes."""
+
+import json
+import zipfile
+
+from .core import MAX_SIZE, require
+
+MANIFEST = "project.json"
+MAX_MANIFEST = 128 * 1024
+CANVAS_LIMIT = "编辑画布上限 2400 万像素、40 层，所有图层合计最多 8000 万像素"
+INVALID = "图层工程损坏或内容不完整。"
+
+
+def canvas_fits(dims, count):
+    w, h = dims
+    return (
+        0 < w <= 30_000
+        and 0 < h <= 30_000
+        and 0 < count <= 40
+        and w * h <= 24_000_000
+        and w * h * count <= 80_000_000
+    )
+
+
+def validate(info):
+    """Check the same dimensions and adjustment ranges before saving or loading."""
+    require(
+        isinstance(info, dict) and info.keys() == {"version", "width", "height", "active", "tones", "layers"},
+        INVALID,
+    )
+    require(type(info["version"]) is int and info["version"] == 1, "不支持此图层工程版本。")
+    layers = info["layers"]
+    w, h = info["width"], info["height"]
+    require(isinstance(layers, list) and type(w) is type(h) is int, INVALID)
+    require(canvas_fits((w, h), len(layers)), CANVAS_LIMIT)
+    require(type(info["active"]) is int and 0 <= info["active"] < len(layers), INVALID)
+    tones = info["tones"]
+    require(isinstance(tones, list) and len(tones) == 9, INVALID)
+    require(type(tones[0]) is int and 0 <= tones[0] <= 4, INVALID)
+    for i, v in enumerate(tones[1:]):
+        require(type(v) is int and (0 if i >= 6 else -100) <= v <= 100, INVALID)
+    for layer in layers:
+        require(isinstance(layer, dict) and layer.keys() == {"name", "visible", "opacity"}, INVALID)
+        name = layer["name"]
+        require(
+            isinstance(name, str)
+            and 0 < len(name) <= 512
+            and all(c.isprintable() or c == "　" for c in name),
+            "请用 1 至 512 个可显示字符命名图层。",
+        )
+        require(type(layer["visible"]) is bool, INVALID)
+        require(type(layer["opacity"]) is int and 0 <= layer["opacity"] <= 100, INVALID)
+    return 4 * w * h
+
+
+def members(info):
+    return [f"layers/{i:02}.rgba" for i in range(len(info["layers"]))]
+
+
+def copy_plane(source, dest, remaining):
+    while remaining:
+        chunk = source.read(min(remaining, 1024**2))
+        require(chunk, INVALID)
+        dest.write(chunk)
+        remaining -= len(chunk)
+
+
+def pack(snapshot, info, dest, progress):
+    size = validate(info)
+    names = members(info)
+    require(snapshot.stat().st_size == size * len(names), INVALID)
+    data = json.dumps(info, ensure_ascii=False, separators=(",", ":")).encode()
+    require(len(data) <= MAX_MANIFEST, INVALID)
+    with (
+        snapshot.open("rb") as source,
+        zipfile.ZipFile(dest, "x", zipfile.ZIP_DEFLATED, compresslevel=3) as z,
+    ):
+        z.writestr(MANIFEST, data)
+        for i, name in enumerate(names, 1):
+            with z.open(name, "w") as plane:
+                copy_plane(source, plane, size)
+            progress(95 * i // len(names))
+        require(not source.read(1), INVALID)
+
+
+def unpack(path, dest, progress):
+    """Never use an archive member name as a filesystem path."""
+    require(path.is_file() and 0 < path.stat().st_size <= MAX_SIZE, "图层工程不存在、为空或超过 512 MiB。")
+    try:
+        with zipfile.ZipFile(path) as z:
+            files = z.infolist()
+            require(2 <= len(files) <= 41, INVALID)
+            require(
+                all(
+                    f.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) and not f.flag_bits & 1
+                    for f in files
+                ),
+                INVALID,
+            )
+            require(z.getinfo(MANIFEST).file_size <= MAX_MANIFEST, INVALID)
+            info = json.loads(z.read(MANIFEST).decode("utf-8"))
+            size = validate(info)
+            names = members(info)
+            require(sorted(f.orig_filename for f in files) == sorted([MANIFEST, *names]), INVALID)
+            require(all(z.getinfo(name).file_size == size for name in names), INVALID)
+            with dest.open("xb") as raw:
+                for i, name in enumerate(names, 1):
+                    with z.open(name) as plane:
+                        copy_plane(plane, raw, size)
+                    progress(95 * i // len(names))
+            return info
+    except (
+        zipfile.BadZipFile,
+        KeyError,
+        UnicodeError,
+        json.JSONDecodeError,
+        RecursionError,
+        EOFError,
+    ) as exc:
+        raise ValueError(INVALID) from exc
