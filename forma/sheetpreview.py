@@ -3,29 +3,21 @@
 from html import escape
 from string import ascii_uppercase
 
-from PySide6.QtCore import QSignalBlocker, QTimer
+from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import QAbstractItemView, QComboBox, QTableWidget, QTableWidgetItem, QWidget
 
-from .widgets import Elided, Worker, box, lbl, row
+from .widgets import Elided, PreviewReader, box, lbl, row
 
 
-class SheetPreview(QWidget):
-    def __init__(self):
+class SampleGrid(QWidget):
+    """Read-only cells shared by worksheet and CSV previews."""
+
+    def __init__(self, name):
         super().__init__()
         layout = box(self, g=7)
-        self.caption = Elided()
-        self.caption.setObjectName("h2")
-        layout.addWidget(self.caption)
-        self.tabs = QComboBox()
-        self.tabs.setAccessibleName("预览工作表，不改变导出范围")
-        self.tabs.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.tabs.currentIndexChanged.connect(lambda i: self.request(i + 1))
-        self.nav = row("仅预览", self.tabs)
-        self.nav.layout().setStretch(1, 1)
-        layout.addWidget(self.nav)
         self.table = QTableWidget()
         self.table.setObjectName("sheetSample")
-        self.table.setAccessibleName("工作表数据预览，只读")
+        self.table.setAccessibleName(name)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
@@ -38,86 +30,25 @@ class SheetPreview(QWidget):
         layout.addWidget(self.value)
         self.status = lbl("", "muted", True)
         layout.addWidget(self.status)
-        self.worker = None
-        self.delay = QTimer(self)
-        self.delay.setSingleShot(True)
-        self.delay.timeout.connect(self.load)
-        self.source = None
-        self.hide()
 
-    def clear_data(self):
-        self.delay.stop()
-        if self.worker:
-            self.worker.stop.set()
+    def clear_grid(self):
         self.table.setRowCount(0)
         self.table.setColumnCount(0)
         self.table.hide()
-        self.caption.clear()
-        self.caption.hide()
         self.value.clear()
         self.value.setToolTip("")
         self.value.hide()
         self.status.clear()
         self.status.show()
 
-    def reset(self):
-        self.source = None
-        self.clear_data()
-        with QSignalBlocker(self.tabs):
-            self.tabs.clear()
-        self.hide()
-
-    def shutdown(self):
-        self.reset()
-        if self.worker:
-            self.worker.wait()
-            self.worker = None
-
-    def select(self, item, choice):
-        self.source = (item["path"], item["mtime"])
-        names = item.get("worksheets", []) if choice == "all" else []
-        with QSignalBlocker(self.tabs):
-            self.tabs.clear()
-            for i, name in enumerate(names, 1):
-                self.tabs.addItem(f"{i}  ·  {name}")
-        self.nav.setVisible(len(names) > 1)
-        self.show()
-        self.request(1 if choice == "all" else choice)
-
-    def request(self, number):
-        self.clear_data()
-        self.number = number
-        self.status.setText("正在读取工作表…")
-        self.delay.start(120)
-
-    def load(self):
-        if self.worker or not self.source:
-            return
-        path, mtime = self.source
-        job = dict(target="probe", paths=[path], mtimes=[mtime], options=dict(view="sheet", sheet=self.number))
-        self.worker = Worker(job, 60)
-        self.worker.finished.connect(self.loaded)
-        self.worker.start()
-
-    def loaded(self):
-        worker, self.worker = self.worker, None
-        if not worker:
-            return
-        if worker.stop.is_set():
-            if self.source and not self.delay.isActive():
-                self.load()
-            return
-        if worker.error:
-            self.status.setText(worker.error[:160])
-            return
-        data = worker.result["items"][0]["sample"]
-        if self.nav.isHidden():
-            self.caption.setText(f"{data['number']} / {data['count']}  ·  {data['title']}")
-            self.caption.show()
+    def show_sample(self, data, *, note, empty):
         rows = data["rows"]
         columns = max(map(len, rows), default=0)
         if not columns:
-            self.status.setText("空白工作表")
+            if data.get("partial"):
+                self.status.setText(note)
+            else:
+                self.status.setText("前 100 行为空白，后续行未显示。" if data["more_rows"] else empty)
             return
         self.table.setColumnCount(columns)
         self.table.setRowCount(len(rows))
@@ -142,8 +73,10 @@ class SheetPreview(QWidget):
             limits.append("A 至 Z 列")
         if data["shortened"]:
             limits.append("每格最多 160 字符")
-        self.status.setText("  ·  ".join(limits))
-        self.status.setVisible(bool(limits))
+        if limits and note:
+            note += "仅显示" + "、".join(limits) + "。"
+        self.status.setText(note or "  ·  ".join(limits))
+        self.status.setVisible(bool(note or limits))
 
     def current(self, r, c):
         if r < 0 or c < 0:
@@ -154,3 +87,58 @@ class SheetPreview(QWidget):
         self.value.setText(f"{ascii_uppercase[c]}{r + 1}  ·  " + (" ↵ ".join(lines) if text else "空白"))
         tip = "<br>".join(map(escape, lines))
         self.value.setToolTip(f"<qt>{tip}</qt>" if tip else "")
+
+
+class SheetPreview(PreviewReader, SampleGrid):
+    def __init__(self):
+        super().__init__("工作表数据预览，只读")
+        layout = self.layout()
+        self.caption = Elided()
+        self.caption.setObjectName("h2")
+        layout.insertWidget(0, self.caption)
+        self.tabs = QComboBox()
+        self.tabs.setAccessibleName("预览工作表，不改变导出范围")
+        self.tabs.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.tabs.currentIndexChanged.connect(lambda i: self.request(i + 1))
+        self.nav = row("仅预览", self.tabs)
+        self.nav.layout().setStretch(1, 1)
+        layout.insertWidget(1, self.nav)
+        self.setup_reader(120)
+        self.source = None
+        self.hide()
+
+    def clear_data(self):
+        self.clear_grid()
+        self.caption.clear()
+        self.caption.hide()
+
+    def reset(self, *, wait=False):
+        self.cancel_read(wait=wait)
+        self.source = None
+        self.clear_data()
+        with QSignalBlocker(self.tabs):
+            self.tabs.clear()
+        self.hide()
+
+    def select(self, item, choice):
+        self.source = (item["path"], item["mtime"])
+        names = item.get("worksheets", []) if choice == "all" else []
+        with QSignalBlocker(self.tabs):
+            self.tabs.clear()
+            for i, name in enumerate(names, 1):
+                self.tabs.addItem(f"{i}  ·  {name}")
+        self.nav.setVisible(len(names) > 1)
+        self.show()
+        self.request(1 if choice == "all" else choice)
+
+    def request(self, number):
+        self.clear_data()
+        self.status.setText("正在读取工作表…")
+        self.request_read(*self.source, view="sheet", sheet=number)
+
+    def display(self, result):
+        data = result["items"][0]["sample"]
+        if self.nav.isHidden():
+            self.caption.setText(f"{data['number']} / {data['count']}  ·  {data['title']}")
+            self.caption.show()
+        self.show_sample(data, note="", empty="空白工作表")

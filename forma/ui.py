@@ -59,6 +59,8 @@ from .core import (
     size,
 )
 from .editor import Editor
+from .slideoptions import SlideOptions
+from .slidepreview import SlidePreview
 from .motion import TAP, TRAVEL, Check, Counter, Indicator, Progress, Tween, color, transition
 from .pdfoptions import SplitOptions, bookmark_option, searchable_option
 from .pdfview import PDFView
@@ -78,6 +80,7 @@ from .widgets import (
     open_folder,
     panel,
     preview,
+    preview_csv,
     preview_images,
     probe,
     row,
@@ -392,15 +395,18 @@ class Convert(QWidget):
         single.addWidget(self.cover, 1)
         self.sample = SheetPreview()
         single.addWidget(self.sample, 1)
+        self.slide_preview = SlidePreview()
+        single.addWidget(self.slide_preview, 1)
         single.addWidget(self.file_title)
         single.addWidget(self.file_desc)
         left.addWidget(self.card, 1)
         self.inspectbtn = btn("预览", self.inspect)
         self.sample_btn = btn("查看数据", None)
-        self.sample_btn.setToolTip("只读预览，公式取缓存值。没有缓存时留空。")
         self.sample_btn.setCheckable(True)
         self.sample_btn.toggled.connect(self.update_sample)
         self.sample_btn.hide()
+        self.sample_routes = {}
+        self.active_sample = None
         self.removebtn = btn("移出列表", self.remove, "quiet")
         left.addWidget(row(self.inspectbtn, self.sample_btn, None, self.removebtn))
         self.hint = lbl("", "alert", True)
@@ -421,6 +427,15 @@ class Convert(QWidget):
         self.password.setPlaceholderText("输入这份 PDF 的打开密码")
         self.password.setClearButtonEnabled(True)
         props.addWidget(self.password)
+        self.slides = SlideOptions()
+        self.slides.changed.connect(self.review_options)
+        self.slides.changed.connect(self.update_sample)
+        self.bind_sample(
+            "pptx", ("txt", "md"), "提取内容", self.slide_preview,
+            lambda item: self.slide_preview.select(item, self.target.currentData(), self.slides.options()),
+            "按原稿页码逐页核对文字。预览不会改变导出范围。",
+        )
+        props.addWidget(self.slides)
         self.split = SplitOptions(allow_manual=False)
         self.split.changed.connect(self.review_options)
         props.addWidget(self.split)
@@ -429,6 +444,11 @@ class Convert(QWidget):
         self.sheets = SheetOptions()
         self.sheets.changed.connect(self.review_options)
         self.sheets.changed.connect(self.update_sample)
+        self.bind_sample(
+            "xlsx", ("csv",), "数据", self.sample,
+            lambda item: self.sample.select(item, self.sheets.picker.currentData() or 1),
+            "只读预览，公式取缓存值。没有缓存时留空。",
+        )
         props.addWidget(self.sheets)
         self.direction = combo(["上下拼接", "左右拼接"])
         props.addWidget(self.direction)
@@ -536,6 +556,7 @@ class Convert(QWidget):
         super().resizeEvent(event)
 
     def defaults(self):
+        self.slides.set_scope([], None)
         self.password.clear()
         self.name.clear()
         self.width.setValue(0)
@@ -716,6 +737,7 @@ class Convert(QWidget):
         for idx in self.table.controls:
             self.table.update_control(idx)
         if not n:
+            self.slides.set_scope([], None)
             self.password.clear()
             self.sample_btn.setChecked(False)
             self.sample_btn.hide()
@@ -776,6 +798,7 @@ class Convert(QWidget):
         n = len(active)
         subset = n < total
         t = self.target.currentData()
+        self.slides.set_scope(active, t)
         if self.awaiting_merge and t != "pdf":
             self.awaiting_merge = False
         self.add.setText("继续添加" if self.awaiting_merge else "添加文件")
@@ -808,10 +831,12 @@ class Convert(QWidget):
         self.split.setVisible(t == "split")
         self.ocr.setVisible(pdf and t in ("txt", "md", "docx"))
         sheet_data = t == "csv" and kinds == {"xlsx"}
-        self.sample_btn.setVisible(sheet_data and total == 1)
+        self.sample_btn.setVisible(self.sample_route() is not None)
         if self.sample_btn.isHidden():
             self.sample_btn.setChecked(False)
         self.sheets.set_items(active if sheet_data else [])
+        if not self.sample_btn.isHidden():
+            self.update_sample()
         self.frame.setVisible(t == "animate")
         self.direction.setVisible(t == "join")
         self.dims.setVisible(imgs)
@@ -844,6 +869,8 @@ class Convert(QWidget):
             msg = "只提取文档里的图片。要保存整页，请选「每页转成 PNG 图片」。"
         elif t == "split":
             msg = "每份自动编号。指定在哪几页后拆分，请到「整理 PDF」。"
+            if page_count <= MAX_WORKSPACE_PAGES and any(it.get("has_bookmarks") for it in active):
+                msg = "每份自动编号。要按一级书签或指定页拆分，请点「整理 PDF 页面」。"
         elif t == "frames" and kinds == {"tiff"}:
             msg = f"将按顺序保存 {minimum_pages(active)} 张 PNG 图片，自动编号。"
         elif t == "frames" or (not imgs and t in RASTER):
@@ -923,6 +950,8 @@ class Convert(QWidget):
             hints.append(f"{self.width.value() or '自动'} × {self.height.value() or '自动'}")
         if not self.cut.isHidden() and self.cut.isChecked():
             hints.append("去背景")
+        if summary := self.slides.summary():
+            hints.append(summary)
         if not self.qual.isHidden() and self.quality.value() != 88:
             hints.append(f"画质 {self.quality.value()}%")
         if not self.strip.isHidden() and not self.strip.isChecked():
@@ -980,17 +1009,28 @@ class Convert(QWidget):
             table.blockSignals(False)
             table.scrollToItem(table.item(dest, 0))
 
+    def bind_sample(self, kind, formats, name, widget, select, tip):
+        for target in formats:
+            self.sample_routes[kind, target] = (name, widget, select, tip)
+
+    def sample_route(self):
+        if len(self.items) == 1:
+            return self.sample_routes.get((self.items[0]["kind"], self.target.currentData()))
+
     def update_sample(self, *_):
-        show = self.sample_btn.isChecked()
-        self.sample_btn.setText("收起数据" if show else "查看数据")
+        name, widget, select, tip = self.sample_route() or ("数据", None, None, "")
+        self.sample_btn.setToolTip(tip)
+        show = self.sample_btn.isChecked() and widget is not None
+        self.sample_btn.setText(("收起" if show else "查看") + name)
         self.cover.setVisible(not show)
         self.file_desc.setVisible(not show)
         margin = 12 if show else 19
         self.card.layout().setContentsMargins(margin, margin, margin, margin)
+        if self.active_sample and (not show or self.active_sample is not widget):
+            self.active_sample.reset()
+        self.active_sample = widget if show else None
         if show:
-            self.sample.select(self.items[0], self.sheets.picker.currentData() or 1)
-        else:
-            self.sample.reset()
+            select(self.items[0])
 
     def inspect(self, index=None):
         active = [self.items[index]] if index is not None else self.current_items()
@@ -1005,7 +1045,7 @@ class Convert(QWidget):
                 return self.host.message(f"整理 PDF 最多 {MAX_WORKSPACE_PAGES} 页，请减少所选文件或直接转换。")
             self.host.import_paths([it["path"] for it in active], "pdf", True, self.password.text())
         else:
-            preview(self, item["path"])
+            preview(self, item["path"], source_kind=item["kind"])
 
     def submit(self):
         t = self.target.currentData()
@@ -1063,6 +1103,8 @@ class Convert(QWidget):
                 params["pw"] = ""
             if t in PDF_EXPORTS and params["pw"]:
                 params["newpw"] = params["pw"]
+            if group[0]["kind"] == "pptx" and t in ("txt", "md"):
+                params.update(self.slides.options())
             jobs.append(self.host.job(group, t, params, name, self.folder.text()))
         self.host.enqueue(jobs)
 
@@ -1341,15 +1383,17 @@ class Tasks(QWidget):
             return
         paths = r["paths"]
         path = paths[0]
+        if all(p.lower().endswith(".csv") for p in paths):
+            return preview_csv(self, paths)
         if len(paths) > 1 and all(p.lower().endswith((".png", ".jpg", ".jpeg", ".webp")) for p in paths):
             return preview_images(self, series=paths)
         series = paths if r.get("split") else ()
-        if len(paths) > 1 and (not series or not Path(path).is_file()):
+        if len(paths) > 1 and not series:
             name, ok = QInputDialog.getItem(self, "预览", "选择文件", [Path(p).name for p in paths], 0, False)
             if not ok:
                 return
             path = next(p for p in paths if Path(p).name == name)
-        if not Path(path).exists():
+        if not Path(path).exists() and Path(path).suffix.lower() != ".pdf":
             return warn(self, "文件已移动或不存在")
         preview(self, path, r.get("job", {}).get("options", {}).get("newpw", ""), series=series)
 
@@ -2135,7 +2179,8 @@ class Window(QMainWindow):
             e.ignore()
             return
         for view in (self.home, self.docs):
-            view.sample.shutdown()
+            view.sample.reset(wait=True)
+            view.slide_preview.reset(wait=True)
         for worker in [self.reader, self.tasks.worker, self.pdf.loading]:
             if worker:
                 worker.stop.set()

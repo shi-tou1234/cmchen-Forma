@@ -16,6 +16,18 @@ def has_bookmarks(doc):
         return False
 
 
+def chapter_pages(doc):
+    """Expose only distinct, top-level local page numbers to the workspace."""
+    try:
+        count = len(doc)
+        return sorted({
+            page for level, title, page in doc.get_toc()
+            if level == 1 and 1 <= page <= count and title.strip()
+        })
+    except OUTLINE_ERRORS:
+        return []
+
+
 class Outline:
     """Index the page destinations and the end of each subtree once per input."""
 

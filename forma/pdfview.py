@@ -155,6 +155,7 @@ class PDFView(QWidget):
         self.photo_rows = set()
         self.tiff_rows = set()
         self.bookmark_rows = set()
+        self.chapter_rows = set()
         self.ink = []
         self.marked_pages = set()
         self.cached = None
@@ -789,15 +790,23 @@ class PDFView(QWidget):
                 self.photo_rows.clear()
                 self.tiff_rows.clear()
                 self.bookmark_rows.clear()
+                self.chapter_rows.clear()
+                targets = {
+                    (source, page - 1) for source, info in enumerate(self.items)
+                    for page in info.get("chapter_pages", ())
+                }
             for i in range(total):
                 item = self.pages.item(i)
                 if scoped and self.marked(item):
                     marked.append(i + 1)
                 if self.renumber:
-                    source = self.items[item.data(Qt.UserRole)[0]]
+                    index, page, _ = item.data(Qt.UserRole)
+                    source = self.items[index]
                     kind = source["kind"]
                     if source.get("has_bookmarks"):
                         self.bookmark_rows.add(i)
+                    if (index, page) in targets:
+                        self.chapter_rows.add(i)
                     if kind == "tiff":
                         self.tiff_rows.add(i)
                     elif kind != "pdf":
@@ -834,7 +843,17 @@ class PDFView(QWidget):
         self.retarget.setText(
             f"改为修改第 {min(rows) + 1} 页" if n == 1 else f"改为修改选中的 {n} 页"
         )
-        split_ok = t != "split" or self.split.review(n if only else total)
+        split_ok = True
+        if t == "split":
+            chapters = None
+            if self.chapter_rows:
+                # The zero-based position of each chapter is the one-based
+                # page number after which the preceding part must end.
+                chapters = (
+                    [i for i, row in enumerate(sorted(rows)) if row in self.chapter_rows]
+                    if only else sorted(self.chapter_rows)
+                )
+            split_ok = self.split.review(n if only else total, chapters=chapters)
         self.save_btn.setEnabled(split_ok and (not only or bool(n)) and not (pinned and not marked) and not outside)
         warnings = []
         if only and not n:

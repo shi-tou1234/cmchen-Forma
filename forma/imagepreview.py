@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QComboBox, QWidget
 
 from .core import size
 from .resultpreview import ResultPreview
-from .widgets import Elided, box, btn, combo, lbl, open_folder, row, spin
+from .widgets import Elided, box, btn, combo, lbl, open_folder, preview_zoom, row, spin
 
 
 class ImagePreview(ResultPreview):
@@ -53,16 +53,9 @@ class ImagePreview(ResultPreview):
         message.addWidget(self.retry, 0, Qt.AlignCenter)
         message.addStretch()
         layout.addWidget(self.feedback)
-        shrink = btn("−", lambda: self.sheet.scale(0.8))
-        shrink.setAccessibleName("缩小图片")
-        self.fit = btn("适应", lambda: self.sheet.scale(0))
-        grow = btn("＋", lambda: self.sheet.scale(1.25))
-        grow.setAccessibleName("放大图片")
+        self.zoom, self.fit = preview_zoom(self.sheet, "图片")
         self.folder = btn("打开所在目录", lambda: open_folder(self.path), "link")
-        self.zoom = row(shrink, self.fit, grow)
         layout.addWidget(row(self.zoom, None, self.folder))
-        for key, button in [("Ctrl+-", shrink), ("Ctrl+0", self.fit), ("Ctrl+=", grow), ("Ctrl++", grow)]:
-            QShortcut(QKeySequence(key), self, activated=button.click)
         QShortcut(QKeySequence("F5"), self.retry, activated=self.retry.click)
         self.setup_navigation(self.position if series else None)
         if series:

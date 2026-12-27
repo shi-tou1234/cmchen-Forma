@@ -1,5 +1,6 @@
 """Content checks, supported routes and job contract."""
 
+import codecs
 import csv
 import os
 import re
@@ -73,6 +74,8 @@ def destination(k, kinds):
         }.get(k, "每页转成 " + label(k) if k in RASTER else label(k))
     if group <= set(SLIDE) and k in ("jpg", "png"):
         return "每页转成 " + label(k)
+    if group == {"pptx"} and k in ("txt", "md"):
+        return "按页提取文字 (.txt)" if k == "txt" else "按页提取 Markdown (.md)"
     if k == "pdf" and len(kinds) > 1:
         return "分别存为 PDF"
     return label(k)
@@ -257,7 +260,7 @@ def targets(k, engine="auto"):
                 if k == "pptx":
                     result.extend(["png", "jpg"])
         if k == "pptx":
-            result.append("txt")
+            result.extend(["txt", "md"])
         return result
     return []
 
@@ -279,13 +282,19 @@ def choices(kinds, engine="auto"):
 
 def read_text(path):
     require(path.stat().st_size <= 16 * 1024**2, "纯文本上限为 16 MiB")
-    data = path.read_bytes()
+    return decode_text(path.read_bytes())
+
+
+def decode_text(data, *, partial=False):
+    """An incomplete prefix may end in the middle of an encoded character."""
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return data.decode("utf-16")
-    require(b"\0" not in data, "无法识别的二进制内容")
-    for enc in ("utf-8-sig", "gb18030"):
+        encodings = ("utf-16",)
+    else:
+        require(b"\0" not in data, "无法识别的二进制内容")
+        encodings = ("utf-8-sig", "gb18030")
+    for enc in encodings:
         try:
-            return data.decode(enc)
+            return codecs.getincrementaldecoder(enc)().decode(data, final=not partial)
         except UnicodeError:
             pass
     raise ValueError("文本需要 UTF-8、UTF-16 或 GB18030 编码")

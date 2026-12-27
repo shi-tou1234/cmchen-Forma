@@ -95,6 +95,7 @@ def test_inline_preview_is_opt_in_read_only_and_follows_selection(win, app, tmp_
     view.sample_btn.click()
     wait_for(app, lambda: grid.rowCount() == 2)
     assert not view.cover.isVisible() and grid.isVisible()
+    assert not display.status.isVisible() and "缓存" in view.sample_btn.toolTip()
     assert "登记" in display.caption.text() and grid.item(1, 0).text() == "001"
     assert grid.editTriggers() == QAbstractItemView.NoEditTriggers
     assert grid.horizontalHeaderItem(2).text() == "C" and grid.accessibleName()
@@ -108,6 +109,7 @@ def test_inline_preview_is_opt_in_read_only_and_follows_selection(win, app, tmp_
     assert grid.item(1, 0).text() == "0009" and "复核 明细" in display.caption.text()
     view.sheets.picker.setCurrentIndex(2)
     wait_for(app, lambda: "空白" in display.status.text())
+    assert display.status.isVisible()
     assert not grid.rowCount() and not grid.isVisible()
     view.sample_btn.click()
     assert display.isHidden() and view.cover.isVisible()
@@ -152,6 +154,44 @@ def test_replaced_source_and_close_clear_the_inline_sample(win, app, tmp_path):
     assert display.table.rowCount() == 0 and not display.value.text()
     assert win.close()
     assert display.worker is None and not display.delay.isActive()
+
+
+def test_late_worker_only_restarts_the_last_selected_sheet(win, app, tmp_path, monkeypatch):
+    from threading import Event
+
+    from forma.widgets import Worker
+
+    view = win.home
+    select_csv(view, sample(tmp_path))
+    display = view.sample
+    release = Event()
+    calls = []
+    run_worker = Worker.run
+
+    def delayed(worker):
+        calls.append(worker.job["options"]["sheet"])
+        if len(calls) == 1:
+            release.wait(10)
+            worker.error = "过期的错误"
+        else:
+            run_worker(worker)
+
+    monkeypatch.setattr(Worker, "run", delayed)
+    view.sample_btn.click()
+    try:
+        wait_for(app, lambda: calls == [1])
+        view.sheets.picker.setCurrentIndex(2)
+        view.sheets.picker.setCurrentIndex(1)
+        wait_for(app, lambda: not display.delay.isActive())
+        assert display.worker.stop.is_set() and calls == [1]
+    finally:
+        release.set()
+    wait_for(app, lambda: display.table.rowCount() == 3)
+    assert calls == [1, 2] and display.table.item(1, 0).text() == "0009"
+    assert not display.status.text() and display.worker is None
+    view.sheets.picker.setCurrentIndex(0)
+    view.sample_btn.click()
+    assert not display.delay.isActive() and display.pending_read is None
 
 
 def test_view_cancels_a_pending_read_when_the_workbook_leaves_the_card(win, app, tmp_path):
