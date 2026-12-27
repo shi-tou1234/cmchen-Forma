@@ -187,10 +187,10 @@ def execute(job, work, progress=lambda n: None):
     require(0 < len(paths) <= 500, "每次处理 1 到 500 个文件")
     o = job.get("options", {})
     target = job["target"]
-    if target == "probe":
-        return probe(paths, o, work, progress)
     if job.get("mtimes"):
         require([p.stat().st_mtime_ns for p in paths] == job["mtimes"], "源文件已变更，请重新导入")
+    if target == "probe":
+        return probe(paths, o, work, progress)
     outputs = []
 
     def out(ext, suffix=""):

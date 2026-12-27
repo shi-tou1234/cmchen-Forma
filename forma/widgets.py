@@ -515,6 +515,13 @@ def preview(parent, path, pw=""):
     data = probe(parent, [path], "preview", pw=pw, engine=getattr(parent.window(), "engine", "auto"))
     if not data:
         return
+    if data["items"][0]["kind"] == "pdf":
+        from .pdfpreview import PDFPreview
+
+        dialog = PDFPreview(parent, data)
+        dialog.exec()
+        dialog.deleteLater()
+        return
     dialog = QDialog(parent)
     dialog.setWindowTitle("结果预览  ·  " + Path(path).name)
     lay = box(dialog, m=15)
@@ -539,3 +546,4 @@ def preview(parent, path, pw=""):
         )
     )
     dialog.exec()
+    dialog.deleteLater()
