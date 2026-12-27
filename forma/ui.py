@@ -72,6 +72,7 @@ from .pdfoptions import SplitOptions, bookmark_option, searchable_option
 from .pdfview import PDFView
 from .sheetoptions import SheetOptions
 from .sheetpreview import SheetPreview
+from .sources import source_checks, source_info
 from .widgets import (
     Elided,
     Location,
@@ -1433,7 +1434,7 @@ class Tasks(QWidget):
             except OSError:
                 continue
             if stat.S_ISREG(info.st_mode):
-                items.append({"path": p, "bytes": info.st_size, "mtime": info.st_mtime_ns})
+                items.append(source_info(p, info=info))
         if not items:
             return warn(self, "结果文件已不存在")
         if len(items) > MAX_PACK_FILES:
@@ -2118,7 +2119,7 @@ class Window(QMainWindow):
     def job(self, items, t, opts, name, folder):
         return dict(
             paths=[str(i["path"]) for i in items],
-            mtimes=[i["mtime"] for i in items],
+            **source_checks(items),
             target=t,
             options=opts.copy(),
             name=name.strip(),
@@ -2218,24 +2219,20 @@ class Window(QMainWindow):
         path = Path(self.temp.name) / (str(time.time_ns()) + ".png")
         im.info.clear()
         im.save(path, compress_level=1)
-        self.enqueue(
-            [
-                self.job(
-                    [
-                        dict(
-                            path=path,
-                            bytes=Path(src).stat().st_size if Path(src).exists() else path.stat().st_size,
-                            mtime=path.stat().st_mtime_ns,
-                        )
-                    ],
-                    RASTER[fmt.currentIndex()],
-                    dict(quality=quality.value()),
-                    output_stem(name.text(), RASTER[fmt.currentIndex()]) or Path(src).stem + "-编辑",
-                    folder.text(),
-                )
-            ],
-            saved=mark_saved,
+        target = RASTER[fmt.currentIndex()]
+        job = self.job(
+            [source_info(path)],
+            target,
+            dict(quality=quality.value()),
+            output_stem(name.text(), target) or Path(src).stem + "-编辑",
+            folder.text(),
         )
+        # Compare the result to the original, but validate the actual editor snapshot.
+        try:
+            job["before"] = Path(src).stat().st_size
+        except OSError:
+            pass
+        self.enqueue([job], saved=mark_saved)
 
     def closeEvent(self, e):
         issues = []

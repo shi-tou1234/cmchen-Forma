@@ -24,11 +24,7 @@ from .core import (
     safe_name,
 )
 from .errors import FormaError, error_text
-
-
-def source_info(path, kind):
-    stat = path.stat()
-    return {"kind": kind, "path": str(path), "bytes": stat.st_size, "mtime": stat.st_mtime_ns}
+from .sources import source_info, verify_sources
 
 
 def pdf_thumbnails(paths, opts, work, progress):
@@ -291,8 +287,7 @@ def execute(job, work, progress=lambda n: None):
         for flag, name in (("pdf_only", "PDF"), ("image_only", "图片"), ("project_only", "图层工程")):
             if o.get(flag):
                 require(all(p.is_file() for p in paths), f"{name} 已移动或不存在，请检查所在目录。")
-    if job.get("mtimes"):
-        require([p.stat().st_mtime_ns for p in paths] == job["mtimes"], "源文件已变更，请重新导入")
+    verify_sources(job, paths)
     if target == "probe":
         return probe(paths, o, work, progress)
     outputs = []
