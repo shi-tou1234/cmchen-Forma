@@ -168,13 +168,11 @@ def guess_delimiter(text):
 
     def score(delimiter):
         widths = []
-        with io.StringIO(sample, newline="") as stream:
-            rows = csv.reader(stream, delimiter=delimiter, strict=True)
-            try:
-                widths.extend(len(row) for row in islice(rows, 40) if row)
-            except csv.Error:
-                # The sample may end inside a quoted value.
-                pass
+        try:
+            widths.extend(len(row) for row in islice(csv_rows(sample, delimiter), 40) if row)
+        except csv.Error:
+            # The sample may end inside a quoted value.
+            pass
         counts = Counter(n for n in widths if n > 1)
         if not counts:
             return 0, False, 0

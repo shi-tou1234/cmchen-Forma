@@ -39,7 +39,7 @@ def test_csv_sample_preserves_quotes_multiline_spaces_and_numbers(tmp_path, enco
     assert src.read_bytes() == original
 
 
-@pytest.mark.parametrize("suffix", [".pdf", ".csv"])
+@pytest.mark.parametrize("suffix", [".pdf", ".csv", ".txt", ".md"])
 def test_imported_workbook_preview_uses_detected_type(win, tmp_path, monkeypatch, suffix):
     from forma import widgets
 
@@ -48,6 +48,7 @@ def test_imported_workbook_preview_uses_detected_type(win, tmp_path, monkeypatch
     assert win.home.items[0]["kind"] == "xlsx"
     calls = []
     monkeypatch.setattr(widgets, "preview_csv", lambda *_: pytest.fail("expected document preview"))
+    monkeypatch.setattr(widgets, "preview_text", lambda *_: pytest.fail("expected document preview"))
     monkeypatch.setattr(widgets, "probe", lambda parent, paths, mode, **opts: calls.append((paths, opts["pdf_only"])))
     win.home.inspect(0)
     assert calls == [([str(src)], False)]
@@ -124,6 +125,27 @@ def test_csv_preview_refuses_missing_replaced_or_modified_files(tmp_path):
     src.write_bytes(b"007,yes\n")
     with pytest.raises(ValueError, match="已变更"):
         execute(dict(job, mtimes=[0]), tmp_path)
+
+
+def test_csv_replaced_during_read_discards_old_cells_even_with_same_mtime(tmp_path, monkeypatch):
+    import os
+
+    from forma import sheets
+
+    src = tmp_path / "样本.csv"
+    src.write_bytes(b"item,id\nA,1")
+    previous = src.stat().st_mtime_ns
+    read = sheets.read_csv_result
+
+    def replace(path, delimiter):
+        item = read(path, delimiter)
+        path.write_bytes(b"item,id\nB,22")
+        os.utime(path, ns=(previous, previous))
+        return item
+
+    monkeypatch.setattr(sheets, "read_csv_result", replace)
+    with pytest.raises(ValueError, match="已变更"):
+        execute(preview_csv(src), tmp_path)
 
 
 @pytest.mark.parametrize("heading", ["# 编号", "<p>编号</p>", "图形 <svg>"])
