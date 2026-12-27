@@ -177,6 +177,7 @@ def check(exe, root):
     workspace = run(dict(paths=sources, target="probe", options={"view": "pdf", "remaining": 2}))
     assert set(workspace["previews"]) == {"0-0", "1-0"}
     assert workspace["items"][1]["has_bookmarks"]
+    assert workspace["items"][1]["chapter_pages"] == [1]
     arranged = run(
         dict(
             paths=sources,
