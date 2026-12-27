@@ -158,6 +158,80 @@ def test_split_navigation_does_not_open_a_replacement_with_another_format(tmp_pa
         run(dict(paths=[src], target="probe", options={"view": "preview", "pdf_only": True}))
 
 
+def test_preview_text_is_opt_in_limited_to_one_page_and_bounded(tmp_path):
+    src = tmp_path / "分页文字.pdf"
+    with fitz.open() as doc:
+        doc.new_page().insert_text((24, 34), "Page one only")
+        page = doc.new_page(width=840, height=1600)
+        page.insert_text((24, 36), ("CONTENT " * 17 + "\n") * 250, fontsize=4)
+        doc.save(src)
+    opts = {"view": "preview", "page": 1}
+    job = dict(paths=[src], target="probe", options=opts)
+    assert "text" not in run(job)["items"][0]
+    opts["include_text"] = True
+    info = run(job)["items"][0]
+    assert info["text"].startswith("CONTENT") and "Page one" not in info["text"]
+    assert len(info["text"]) == 30_000 and info["text_truncated"]
+    opts["page"] = 0
+    info = run(job)["items"][0]
+    assert info["text"] == "Page one only" and not info["text_truncated"]
+
+
+def test_text_preview_respects_pdf_copy_permissions(tmp_path):
+    src = tmp_path / "只读.pdf"
+    with fitz.open() as doc:
+        doc.new_page().insert_text((40, 50), "View only")
+        doc.save(
+            src,
+            encryption=fitz.PDF_ENCRYPT_AES_256,
+            owner_pw="owner",
+            user_pw="reader",
+            permissions=fitz.PDF_PERM_PRINT,
+        )
+    options = {"view": "preview", "include_text": True, "pw": "reader"}
+    result = run(dict(paths=[src], target="probe", options=options))
+    assert result["items"][0]["copy_restricted"] and "text" not in result["items"][0]
+    assert result["previews"]["image"]
+
+
+def test_text_preview_does_not_recreate_large_vertical_margins_with_blank_lines(tmp_path):
+    src = tmp_path / "稀疏表单.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.insert_text((24, 34), "Header")
+        page.insert_text((24, 700), "Footer")
+        doc.save(src)
+    result = run(dict(paths=[src], target="probe", options={"view": "preview", "include_text": True}))
+    text = result["items"][0]["text"]
+    assert text.split() == ["Header", "Footer"]
+    assert "\n\n\n" not in text
+
+
+def test_text_panel_tracks_search_page_and_closes_without_modifying_file(win, app, tmp_path):
+    src = sample(tmp_path)
+    before = src.read_bytes()
+
+    def inspect(dialog):
+        assert dialog.transcript.isHidden()
+        dialog.text_btn.click()
+        wait_for(app, lambda: dialog.transcript.toPlainText() == "Title")
+        assert dialog.transcript.isReadOnly() and dialog.sheet.isVisible()
+        dialog.query.setText("Rose")
+        dialog.find_btn.click()
+        assert not dialog.transcript.toPlainText()
+        wait_for(app, lambda: dialog.transcript.toPlainText() == "Rose")
+        assert dialog.page.value() == 2 and dialog.transcript.extraSelections()
+        dialog.resize(360, 574)
+        app.processEvents()
+        assert dialog.splitter.orientation() == Qt.Vertical and dialog.sheet.isVisible()
+        dialog.text_btn.click()
+        assert dialog.transcript.isHidden() and not dialog.transcript.toPlainText()
+        assert dialog.sheet.isVisible() and dialog.page.value() == 2
+
+    inspect_preview(win, src, inspect)
+    assert src.read_bytes() == before
+
+
 def test_split_preview_switches_files_and_repeats_search_only_on_active_part(
     win, app, tmp_path, monkeypatch
 ):

@@ -98,7 +98,7 @@ python -m venv .env
 │   ├── pdfview.py          # PDF 工作台与页面映射
 │   ├── duplex.py           # 双面扫描排序与配对预览
 │   ├── pdfoptions.py       # 拆分份数预览与 OCR 选项
-│   ├── pdfpreview.py       # 成品翻页、缩放与跨页文字查找
+│   ├── pdfpreview.py       # 连续预览拆分成品、跨页查找与文字对照
 │   ├── batch.py            # 批量重命名预览与压缩画质对比
 │   ├── ui.py               # 六个页面与队列管理
 │   ├── motion.py           # 页面切换与控件动效

@@ -731,3 +731,29 @@ def test_large_physical_page_bounds_ocr_raster_only(tmp_path):
         assert doc[0].rect == fitz.Rect(0, 0, 2840, 2080)
         assert doc[0].search_for("2026")
         assert doc[0].get_images()[0][2:4] == (710, 520)
+
+
+def test_ocr_prefers_native_resolution_only_for_full_page_scans():
+    from forma.pdf import ocr_dpi
+
+    with fitz.open() as doc:
+        scan = scan_image()
+        for angle in (0, 90, 180, 270):
+            w, h = (208, 284) if angle in (90, 270) else (284, 208)
+            page = doc.new_page(width=w, height=h)
+            page.insert_image(page.rect, stream=scan, rotate=angle)
+            page.set_cropbox(page.rect + (8, 8, -8, -8))
+            page.set_rotation(angle)
+            assert ocr_dpi(page) == 180
+        page = doc.new_page(width=355, height=260)
+        page.insert_image(page.rect, stream=scan)
+        assert ocr_dpi(page) == 144
+        page.insert_image(fitz.Rect(5, 5, 40, 35), stream=scan)
+        assert ocr_dpi(page) == 240
+        page = doc.new_page(width=595, height=842)
+        page.insert_image(fitz.Rect(0, 0, 355, 260), stream=scan)
+        assert ocr_dpi(page) == 240
+        for scale in (0.4, 1.5):
+            page = doc.new_page(width=355 * scale, height=260 * scale)
+            page.insert_image(page.rect, stream=scan)
+            assert ocr_dpi(page) == 240

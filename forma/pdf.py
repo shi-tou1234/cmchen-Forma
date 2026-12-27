@@ -51,6 +51,13 @@ def preview_page(doc, item, opts, progress):
             number = next((n for n in matches if n >= number), matches[0])
     page = doc[number]
     item["page"] = number
+    if opts.get("include_text"):
+        if doc.permissions & fitz.PDF_PERM_COPY:
+            text = re.sub(r"\n{3,}", "\n\n", page.get_text(sort=True).strip())
+            item["text"] = text[:30_000]
+            item["text_truncated"] = len(text) > 30_000
+        else:
+            item["copy_restricted"] = True
     if query:
         # The source document is never saved. Bound the annotation used just for rendering.
         hits = page.search_for(query)
@@ -85,6 +92,28 @@ def write(doc, path, o):
     doc.save(path, **opts)
 
 
+def scan_dpi(page):
+    """Recognize a single page-filling raster, including cropped and quarter-turned scans."""
+    pictures = page.get_image_info()
+    if len(pictures) != 1:
+        return None
+    picture = pictures[0]
+    visible = page.rect * page.derotation_matrix
+    coverage = visible & fitz.Rect(picture["bbox"])
+    if coverage.get_area() < 0.98 * visible.get_area():
+        return None
+    a, b, c, d, _, _ = picture["transform"]
+    if not ((a == d == 0) or (b == c == 0)):
+        return None
+    width, height = math.hypot(a, b), math.hypot(c, d)
+    if not width or not height:
+        return None
+    x, y = 72 * picture["width"] / width, 72 * picture["height"] / height
+    if abs(x - y) > 1:
+        return None
+    return round((x + y) / 2)
+
+
 def ocr_dpi(page):
     """Limit the temporary OCR raster, not the size of the saved page."""
     w, h = page.rect.width, page.rect.height
@@ -92,6 +121,10 @@ def ocr_dpi(page):
     scale = min(240 / 72, math.sqrt(12_000_000 / (w * h)), 16000 / max(w, h))
     dpi = int(scale * 72)
     require(dpi >= 1, "页面尺寸过大，请先裁剪再识别")
+    # Avoid interpolation when the scan is already detailed enough. Never
+    # exceed the pixel budget or downsample a low-resolution original further.
+    if dpi > 144 and 144 <= (native := scan_dpi(page) or 0) < dpi:
+        dpi = native
     check_pixels(math.ceil(w * dpi / 72), math.ceil(h * dpi / 72))
     return dpi
 
