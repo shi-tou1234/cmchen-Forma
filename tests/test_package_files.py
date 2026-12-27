@@ -1,6 +1,7 @@
 """Only ship Forma's own inputs from a checkout or an unpacked source ZIP."""
 
 import subprocess
+from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
@@ -101,3 +102,61 @@ def test_broken_checkout_never_falls_back_to_copying_untracked_files(tmp_path, m
         assemble.package(out.parent)
     assert list(out.parent.iterdir()) == [out] and list(out.iterdir()) == [out / "Forma.exe"]
     assert (tmp_path / "outside").read_bytes() == b"other"
+
+
+def test_license_stage_only_copies_committed_notices_and_generated_inventory(tmp_path, monkeypatch):
+    root, out = staging(tmp_path, monkeypatch)
+    (root / ".git").touch()
+    add_files(root, ["licenses/GPL-3.0.txt", "licenses/draft.txt"], b"notice")
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: b"README.md\0LICENSE\0licenses/GPL-3.0.txt\0")
+    monkeypatch.setattr(assemble, "distributions", lambda: [])
+    assemble.notices(out)
+    assert (out / "licenses/GPL-3.0.txt").read_bytes() == b"notice"
+    assert (out / "licenses/packages.json").read_text("utf-8") == "[]"
+    assert not (out / "licenses/draft.txt").exists() and (root / "licenses/draft.txt").is_file()
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_build_isolates_assets_and_cleans_only_its_own_temporary_inputs(tmp_path, monkeypatch, interrupt):
+    from tools import build_app
+
+    root = tmp_path / "构建"
+    root.mkdir()
+    (root / ".git").touch()
+    add_files(root, ["assets/forma.svg", "assets/tessdata/eng.traineddata", "assets/unused.svg"], b"asset")
+    add_files(root, ["build/existing.txt", "build/office.msi", "build/addons/HEIF/HEIF.exe"], b"keep")
+    logo = (build_app.ROOT / "assets/forma.svg").read_bytes()
+    (root / "assets/forma.svg").write_bytes(logo)
+    monkeypatch.setattr(build_app, "ROOT", root)
+    monkeypatch.setattr(build_app, "build_version", lambda folder: folder / "version.txt")
+    monkeypatch.setattr(
+        subprocess, "check_output", lambda *a, **kw: b"assets/forma.svg\0assets/tessdata/eng.traineddata\0"
+    )
+    checked = []
+
+    def freeze(command, **kwargs):
+        def arg(flag):
+            return command[command.index(flag) + 1]
+
+        assets = Path(arg("--add-data").removesuffix(":assets"))
+        assert (assets / "forma.svg").read_bytes() == logo
+        assert (assets / "tessdata/eng.traineddata").read_bytes() == b"asset"
+        assert not (assets / "unused.svg").exists()
+        assert Path(arg("--distpath")) == root / "portable"
+        assert "--windowed" in command and kwargs["check"]
+        checked.extend([assets, Path(arg("--icon")), Path(arg("--specpath")), Path(arg("--workpath"))])
+        assert all(p.is_relative_to(root / "build") for p in checked)
+        assert checked[1].is_file()
+        if interrupt:
+            raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(subprocess, "run", freeze)
+    if interrupt:
+        with pytest.raises(subprocess.CalledProcessError):
+            build_app.build(root / "portable")
+    else:
+        build_app.build(root / "portable")
+    assert checked and not any(p.exists() for p in checked)
+    assert {p.name for p in (root / "build").iterdir()} == {"existing.txt", "office.msi", "addons"}
+    assert (root / "assets/unused.svg").read_bytes() == b"asset"
+    assert (root / "build/addons/HEIF/HEIF.exe").read_bytes() == b"keep"

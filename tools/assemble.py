@@ -65,8 +65,10 @@ def office_files(src, dst):
 
 
 def notices(out):
+    from tools.bundle_files import copy_section, project_files
+
     licenses = out / "licenses"
-    shutil.copytree(ROOT / "licenses", licenses)
+    copy_section(ROOT, project_files(ROOT), "licenses", licenses)
     inventory = []
     for d in distributions():
         name = d.name
