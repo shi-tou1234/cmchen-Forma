@@ -359,6 +359,7 @@ def test_inline_slide_preview_follows_notes_and_original_page_numbers(win, app, 
     select_text(view, src)
     preview = view.slide_preview
     assert preview.isHidden() and preview.worker is None and view.sample_btn.isVisible()
+    assert "原稿页码" in view.sample_btn.toolTip() and "公式" not in view.sample_btn.toolTip()
     view.sample_btn.click()
     wait_for(app, lambda: "正文内容1" in preview.text.toPlainText())
     assert preview.text.isReadOnly() and not view.cover.isVisible()

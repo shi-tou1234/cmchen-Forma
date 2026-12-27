@@ -61,6 +61,12 @@ def test_large_worksheet_preview_limits_rows_columns_and_value_length(tmp_path):
     assert data["previews"] == {}
 
 
+def test_preview_uses_detected_workbook_format_even_when_extension_differs(tmp_path):
+    source = sample(tmp_path).rename(tmp_path / "归档.dat")
+    grid = engine.execute(preview(source), tmp_path)["items"][0]["sample"]
+    assert grid["rows"][1][0] == "001"
+
+
 def test_modified_source_or_non_workbook_cannot_be_sampled(tmp_path):
     src = sample(tmp_path)
     job = preview(src)

@@ -11,6 +11,7 @@ import pymupdf as fitz
 
 from . import images
 from .core import IMAGE, MAX_PAGES, PDF_EXPORTS, TESS, check_pixels, detect, require, split_ranges
+from .pdfbookmarks import Bookmarks, preview_bookmarks
 
 
 def opened(stack, path, pw="", *, kind="pdf", page=0):
@@ -51,6 +52,8 @@ def preview_page(doc, item, opts, progress):
             number = next((n for n in matches if n >= number), matches[0])
     page = doc[number]
     item["page"] = number
+    if opts.get("include_bookmarks"):
+        preview_bookmarks(doc, item)
     if opts.get("include_text"):
         if doc.permissions & fitz.PDF_PERM_COPY:
             text = re.sub(r"\n{3,}", "\n\n", page.get_text(sort=True).strip())
@@ -340,23 +343,31 @@ def convert(paths, kinds, target, o, out, progress):
             if status:
                 counts[status] += 1
             progress(5 + (75 if searchable or target in ("pdf", "merge") else 24) * (n + 1) // len(pages))
+        if target in ("txt", "md", "docx"):
+            return text_export(doc, target, o, out, progress)
+        bookmarks = Bookmarks(inputs) if pdf_output and o.get("bookmarks") else None
         if target in ("pdf", "merge"):
             progress(85)
+            if bookmarks:
+                bookmarks.apply(doc, pages)
             write(doc, out("pdf"), o)
             note = "已另存加密副本" if o.get("newpw") else "已另存未加密副本"
             if "gif" in kinds:
                 note += " · GIF 取首帧"
-            return with_ocr_summary(note, counts)
-        if target in ("txt", "md", "docx"):
-            return text_export(doc, target, o, out, progress)
-        if target == "split":
+        elif target == "split":
             start_pct = 80 if searchable else 30
             for i, (start, stop) in enumerate(groups, 1):
                 with fitz.open() as part:
                     part.insert_pdf(doc, from_page=start, to_page=stop - 1)
+                    if bookmarks:
+                        bookmarks.apply(part, pages[start:stop])
                     write(part, out("pdf", f"-{i:04}"), o)
                 progress(start_pct + (95 - start_pct) * i // len(groups))
-            return with_ocr_summary(f"已拆分为 {len(groups)} 份 PDF", counts)
+            note = f"已拆分为 {len(groups)} 份 PDF"
+        if pdf_output:
+            if bookmarks:
+                note += " · " + bookmarks.summary()
+            return with_ocr_summary(note, counts)
         tables = []
         seen = set()
         for i, p in enumerate(doc):

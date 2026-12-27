@@ -534,7 +534,8 @@ def preview(parent, path, pw="", *, series=()):
     if Path(path).suffix.lower() == ".zip":
         return open_folder(path)
     data = probe(
-        parent, [path], "preview", pw=pw, pdf_only=bool(series), engine=getattr(parent.window(), "engine", "auto")
+        parent, [path], "preview", pw=pw, pdf_only=bool(series),
+        include_bookmarks=True, engine=getattr(parent.window(), "engine", "auto"),
     )
     if not data:
         return

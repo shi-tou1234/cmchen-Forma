@@ -58,6 +58,7 @@ class SheetPreview(QWidget):
         self.value.setToolTip("")
         self.value.hide()
         self.status.clear()
+        self.status.show()
 
     def reset(self):
         self.source = None
@@ -116,7 +117,7 @@ class SheetPreview(QWidget):
         rows = data["rows"]
         columns = max(map(len, rows), default=0)
         if not columns:
-            self.status.setText("这张工作表是空白表。")
+            self.status.setText("空白工作表")
             return
         self.table.setColumnCount(columns)
         self.table.setRowCount(len(rows))
@@ -141,10 +142,8 @@ class SheetPreview(QWidget):
             limits.append("A 至 Z 列")
         if data["shortened"]:
             limits.append("每格最多 160 字符")
-        note = "只读预览，公式取缓存值。"
-        if limits:
-            note += "仅显示" + "、".join(limits) + "。"
-        self.status.setText(note)
+        self.status.setText("  ·  ".join(limits))
+        self.status.setVisible(bool(limits))
 
     def current(self, r, c):
         if r < 0 or c < 0:

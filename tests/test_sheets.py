@@ -204,6 +204,8 @@ def test_batch_export_recalculates_scope_and_clears_stale_sheet_numbers(win, app
     view.target.setCurrentIndex(view.outputs.index("csv"))
     picker = view.sheets.picker
     assert picker.count() == 2
+    # A hidden first tab in 乙 must not force 甲 to use cached formulas.
+    assert view.sheets.options() == {}
     cell = view.table.item(0, 1)
     assert cell.text() == "3 张表" and "3 张可见工作表" in cell.toolTip()
     assert view.table.fontMetrics().horizontalAdvance(cell.text()) <= view.table.columnWidth(1) - 16
