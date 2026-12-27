@@ -117,6 +117,15 @@ def publish(work, files, folder, cancel):
 def run(job, callback=lambda n: None, cancel=None, timeout=300):
     """Start the same executable in worker mode. Secrets only travel through stdin."""
     cancel = cancel or threading.Event()
+    if job["target"] == "forma" and "_planes" in job:
+        from .project import prepare_snapshot
+
+        try:
+            prepare_snapshot(job, cancel)
+        except InterruptedError:
+            raise
+        except (OSError, MemoryError) as error:
+            raise ValueError("未能准备图层工程，请检查本机可用空间后重试。") from error
     job = dict(job, paths=[str(local(p)) for p in job["paths"]])
     with tempfile.TemporaryDirectory(prefix="forma-", ignore_cleanup_errors=True) as tmp:
         work = Path(tmp)

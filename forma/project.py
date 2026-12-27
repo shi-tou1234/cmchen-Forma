@@ -4,7 +4,7 @@ import json
 import zipfile
 import zlib
 
-from .core import MAX_SIZE, require
+from .core import MAX_SIZE, local, require
 
 MANIFEST = "project.json"
 MAX_MANIFEST = 128 * 1024
@@ -56,6 +56,33 @@ def validate(info):
 
 def members(info):
     return [f"layers/{i:02}.rgba" for i in range(len(info["layers"]))]
+
+
+def prepare_snapshot(job, cancel):
+    """Freeze a queued editor revision once. Retrying reuses the same private file."""
+    info = job["options"]["project"]
+    validate(info)
+    planes = job["_planes"]
+    dims = (info["width"], info["height"])
+    require(len(job["paths"]) == 1 and len(planes) == len(info["layers"]), INVALID)
+    require(all(im.mode == "RGBA" and im.size == dims for im in planes), INVALID)
+    path = local(job["paths"][0])
+    # Keep each crop near 1 MiB even for a very wide canvas.
+    rows = max(1, 1024**2 // (4 * info["width"]))
+    snapshot = path.open("xb")
+    try:
+        with snapshot:
+            for im in planes:
+                for y in range(0, im.height, rows):
+                    if cancel.is_set():
+                        raise InterruptedError("任务已取消")
+                    strip = im.crop((0, y, im.width, min(y + rows, im.height)))
+                    snapshot.write(strip.tobytes())
+        job["mtimes"] = [path.stat().st_mtime_ns]
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    del job["_planes"]
 
 
 def copy_plane(source, dest, remaining):

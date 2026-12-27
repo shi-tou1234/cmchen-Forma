@@ -36,6 +36,58 @@ def project_job(path, **changes):
     }
 
 
+def test_project_snapshot_can_retry_after_cancel_without_mixing_edits(tmp_path):
+    from PIL import Image
+
+    from forma.project import prepare_snapshot
+
+    target = tmp_path / "new.rgba"
+    planes = (Image.new("RGBA", (1024, 513), (11, 22, 33, 44)), Image.new("RGBA", (1024, 513), (99, 5, 0, 0)))
+    info = dict(
+        version=1, width=1024, height=513, active=1, tones=[0] * 9,
+        layers=[dict(name="底图", visible=True, opacity=100), dict(name="备注", visible=False, opacity=56)],
+    )
+    job = dict(paths=[str(target)], options={"project": info}, _planes=planes)
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(InterruptedError):
+        prepare_snapshot(job, stop)
+    assert not target.exists() and job["_planes"] is planes
+    stop.clear()
+    target.write_bytes(b"existing snapshot")
+    with pytest.raises(FileExistsError):
+        prepare_snapshot(job, stop)
+    assert target.read_bytes() == b"existing snapshot"
+    job["paths"] = [str(tmp_path / "copy.rgba")]
+    prepare_snapshot(job, stop)
+    saved = tmp_path / "copy.rgba"
+    assert "_planes" not in job and job["mtimes"] == [saved.stat().st_mtime_ns]
+    assert saved.read_bytes() == b"".join(plane.tobytes() for plane in planes)
+
+
+def test_queue_retry_uses_the_captured_layers_after_publishing_failed(tmp_path):
+    from PIL import Image
+
+    path = tmp_path / "layers.rgba"
+    path.touch()
+    job = project_job(path)
+    path.unlink()
+    images = [Image.new("RGBA", (3, 2), (i, 2, 3, 255)) for i in range(3)]
+    job["_planes"] = tuple(images)
+    blocked = tmp_path / "file"
+    blocked.write_bytes(b"existing")
+    job["folder"] = str(blocked)
+    with pytest.raises((OSError, ValueError)):
+        run(job)
+    assert blocked.read_bytes() == b"existing" and "_planes" not in job
+    assert path.read_bytes() == b"".join(im.tobytes() for im in images)
+    images[0].paste("red", (0, 0, 3, 2))
+    job["folder"] = str(tmp_path)
+    result = run(job)
+    with zipfile.ZipFile(result["paths"][0]) as archive:
+        assert archive.read("layers/00.rgba") == bytes((0, 2, 3, 255)) * 6
+
+
 def test_worker_reopens_the_saved_copy_without_overwriting_a_namesake(tmp_path):
     raw = tmp_path / "snapshot.rgba"
     pixels = bytes(range(72))
