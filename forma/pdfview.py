@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from .core import PDFOUT, destination, output_stem
+from .duplex import DuplexDialog
 from .motion import Check, Counter, transition
 from .widgets import (
     Location,
@@ -556,8 +557,22 @@ class PDFView(QWidget):
         menu.addAction("取消选择", self.pages.clearSelection)
         menu.addSeparator()
         menu.addAction("倒排选中页", self.reverse_selection).setEnabled(len(self.pages.selectedIndexes()) > 1)
+        menu.addAction("双面扫描排序…", self.duplex)
         menu.exec(self.pick_more.mapToGlobal(self.pick_more.rect().bottomLeft()))
         menu.deleteLater()
+
+    def duplex(self):
+        if self.pages.count() < 2:
+            return
+        groups = {}
+        for ref in self.plan():
+            groups.setdefault(ref[0], []).append(ref)
+        if len(groups) > 2:
+            return self.host.message("一次可整理一份正反面合扫的 PDF，或正面、背面各一份。")
+        dialog = DuplexDialog(self, [groups[i] for i in sorted(groups)])
+        if dialog.exec():
+            self.reorder(dialog.plan)
+        dialog.deleteLater()
 
     def reverse_selection(self):
         rows = sorted(idx.row() for idx in self.pages.selectedIndexes())

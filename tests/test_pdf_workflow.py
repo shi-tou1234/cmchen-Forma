@@ -84,3 +84,67 @@ def test_reverse_only_selected_positions(win, app, tmp_path):
     (output,) = saved_files(win, app, view.save_btn)
     with fitz.open(output) as doc:
         assert [p.get_text().strip() for p in doc] == ["A", "F", "C", "D", "E", "B"]
+
+
+def test_duplex_scans_pair_in_reverse_with_unpaired_last_front(win, app, tmp_path):
+    front = document(tmp_path, "正面", ["A", "C", "E"])
+    back = document(tmp_path, "背面", ["D", "B"])
+    win.dispatch([str(front), str(back)], "pdf")
+    view = win.pdf
+    view.folder.setText(str(tmp_path))
+    view.pages.setCurrentRow(4)
+    view.water.setText("COPY")
+    view.pages.setCurrentRow(3)
+    view.rotatebtn.click()
+    preview = []
+
+    def pair(dialog):
+        dialog.flip.setChecked(True)
+        preview.append(dialog.preview.rowCount())
+        dialog.apply.click()
+
+    choose_action(view, "双面扫描排序…", pair)
+    assert preview == [3]
+    assert view.pages.currentRow() == 3 and "第 2 页" in view.impact.text()
+    view.undo_btn.click()
+    assert "第 5 页" in view.impact.text()
+    view.redo_btn.click()
+    (output,) = saved_files(win, app, view.save_btn)
+    with fitz.open(output) as doc:
+        assert [p.get_text()[0] for p in doc] == ["A", "B", "C", "D", "E"]
+        assert [p.number for p in doc if "COPY" in p.get_text().replace(" ", "")] == [1]
+        assert doc[3].rotation == 270
+
+
+def test_duplex_single_stacked_scan_in_forward_order(win, app, tmp_path):
+    src = document(tmp_path, "整叠", ["A", "C", "E", "B", "D", "F"])
+    win.dispatch([str(src)], "pdf")
+    view = win.pdf
+    view.folder.setText(str(tmp_path))
+
+    def forward(dialog):
+        dialog.reverse.setChecked(False)
+        dialog.apply.click()
+
+    choose_action(view, "双面扫描排序…", forward)
+    (output,) = saved_files(win, app, view.save_btn)
+    with fitz.open(output) as doc:
+        assert [p.get_text().strip() for p in doc] == ["A", "B", "C", "D", "E", "F"]
+
+
+def test_unbalanced_scans_cannot_drop_pages(win, app, tmp_path):
+    front = document(tmp_path, "正面", ["A", "C", "E"])
+    back = document(tmp_path, "缺页", ["B"])
+    win.dispatch([str(front), str(back)], "pdf")
+    view = win.pdf
+    states = []
+
+    def inspect(dialog):
+        states.append(dialog.apply.isEnabled())
+        dialog.front.setCurrentIndex(1)
+        states.append(dialog.apply.isEnabled())
+        dialog.reject()
+
+    choose_action(view, "双面扫描排序…", inspect)
+    assert states == [False, False]
+    assert view.pages.count() == 4 and not view.dirty() and not view.undo_btn.isEnabled()
