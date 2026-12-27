@@ -137,8 +137,8 @@ def probe(paths, opts, work, progress):
                     d = pdf.opened(stack, path, opts.get("pw", ""))
                     item["count"] = len(d)
                     item["locked"] = bool((d.metadata or {}).get("encryption"))
-                    page = d[opts.get("page", 0)]
                     if mode == "page":
+                        page = d[opts.get("page", 0)]
                         changes = opts.get("changes", {})
                         pdf.apply_page(
                             page,
@@ -147,6 +147,8 @@ def probe(paths, opts, work, progress):
                             pdf.load_stamp(changes),
                             searchable=changes.get("searchable", False),
                         )
+                    else:
+                        page = pdf.preview_page(d, item, opts, progress)
                     pdf.render(
                         page, width=min(1100, max(1, int(1600 * page.rect.width / page.rect.height)))
                     ).save(work / "image.png")

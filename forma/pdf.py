@@ -28,6 +28,32 @@ def render(page, dpi=144, width=0):
     return images.Image.frombytes("RGB", (pix.width, pix.height), pix.samples).convert("RGBA")
 
 
+def preview_page(doc, item, opts, progress):
+    """Scan on an explicit search only. Subsequent page loads reuse the page list."""
+    number = opts.get("page", 0)
+    require(0 <= number < len(doc), "页码超出范围，请重新打开文件")
+    query = opts.get("query", "").strip()
+    require(len(query) <= 160, "查找内容请控制在 160 字以内")
+    if query and opts.get("find"):
+        matches = []
+        for i, page in enumerate(doc):
+            if page.search_for(query):
+                matches.append(i)
+            progress(90 * (i + 1) // len(doc))
+        item["matches"] = matches
+        if matches:
+            number = next((n for n in matches if n >= number), matches[0])
+    page = doc[number]
+    item["page"] = number
+    if query:
+        # The source document is never saved. Bound the annotation used just for rendering.
+        hits = page.search_for(query)
+        if hits:
+            page.add_highlight_annot(hits[:200])
+        item["truncated"] = len(hits) > 200
+    return page
+
+
 def add_image(doc, p, k, o):
     im = images.edit(images.load(p, k), o)
     data = BytesIO()

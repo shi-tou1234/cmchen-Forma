@@ -69,3 +69,31 @@ def test_preview_navigates_encrypted_results_without_saving_password(win, app, t
     inspect_preview(win, src, inspect, "session-only")
     assert src.read_bytes() == original
     assert "session-only" not in str(win.settings.value("history"))
+
+
+def test_find_pages_wraps_and_clears_without_editing_the_pdf(win, app, tmp_path):
+    src = sample(tmp_path)
+    before = src.read_bytes()
+
+    def inspect(dialog):
+        QTest.keyClick(dialog, Qt.Key_F, Qt.ControlModifier)
+        dialog.query.setText("rose")
+        QTest.keyClick(dialog.query, Qt.Key_Return)
+        wait_for(app, lambda: "匹配 2 页" in dialog.status.text())
+        assert dialog.page.value() == 2
+        dialog.next_match.click()
+        wait_for(app, lambda: dialog.page.value() == 3 and dialog.sheet.isVisible())
+        QTest.keyClick(dialog, Qt.Key_F3)
+        wait_for(app, lambda: dialog.page.value() == 2 and dialog.sheet.isVisible())
+        dialog.previous_match.click()
+        wait_for(app, lambda: dialog.page.value() == 3 and dialog.sheet.isVisible())
+        dialog.query.setText("missing")
+        dialog.find_btn.click()
+        wait_for(app, lambda: "未找到" in dialog.status.text())
+        assert not dialog.next_match.isVisible()
+        dialog.query.clear()
+        wait_for(app, lambda: dialog.sheet.isVisible() and "未找到" not in dialog.status.text())
+        assert dialog.page.value() == 3
+
+    inspect_preview(win, src, inspect)
+    assert src.read_bytes() == before
