@@ -127,6 +127,42 @@ def test_invalid_save_and_missing_result_warn_in_place(win, app, monkeypatch):
     assert win.stack.currentWidget() == win.tasks
 
 
+def test_only_offer_details_when_more_is_available_and_follow_resizing(win, app, monkeypatch):
+    monkeypatch.setattr(ui.QMessageBox, "exec", lambda *_: pytest.fail("unexpected modal warning"))
+    win.resize(1160, 760)
+    app.processEvents()
+    reason = "至少保留一页。需要重新开始时，请点「换一份」。"
+    ui.warn(win.pdf, reason)
+    app.processEvents()
+    assert win.notice.isVisible() and win.notice_action.isHidden()
+    win.resize(360, 640)
+    app.processEvents()
+    assert win.notice_action.isVisible()
+    win.notice_action.click()
+    app.processEvents()
+    details = win.notice_details
+    assert details.hasFocus() and details.toPlainText() == reason
+    for width in (360, 1160, 410):
+        win.resize(width, 640)
+        app.processEvents()
+        rect = details.geometry()
+        assert rect.left() == win.stack.contentsRect().left()
+        assert rect.right() == win.stack.contentsRect().right()
+        assert rect.bottom() == win.stack.contentsRect().bottom()
+        assert win.notice_action.isVisible() and win.notice_action.text() == "收起"
+    win.resize(1160, 760)
+    app.processEvents()
+    QTest.keyClick(details, Qt.Key_Escape)
+    app.processEvents()
+    assert details.isHidden() and win.notice_action.isHidden() and win.notice_close.hasFocus()
+    ui.warn(win, "请先勾选当前图层")
+    win.resize(360, 640)
+    app.processEvents()
+    assert win.notice_action.isHidden()
+    win.message("未能打开", details="请先关闭原程序，再试一次。")
+    assert win.notice_action.isVisible()
+
+
 def test_page_and_layer_warnings_keep_the_current_document(win, app, tmp_path, monkeypatch):
     monkeypatch.setattr(ui.QMessageBox, "exec", lambda *_: pytest.fail("unexpected modal warning"))
     win.import_paths([sample_pdf(tmp_path)], "pdf")

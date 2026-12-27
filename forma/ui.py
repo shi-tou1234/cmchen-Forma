@@ -1509,11 +1509,8 @@ class Window(QMainWindow):
         self.indicator = Indicator(self.rail)
         self.compact = None
         stage = QWidget()
-        content = QGridLayout(stage)
-        content.setContentsMargins(0, 0, 0, 0)
-        content.setSpacing(0)
-        content.addWidget(self.stack, 0, 0)
-        content.setRowStretch(0, 1)
+        content = box(stage, g=0)
+        content.addWidget(self.stack, 1)
         self.bar = QWidget()
         footer = QGridLayout(self.bar)
         footer.setContentsMargins(0, 0, 0, 0)
@@ -1553,9 +1550,8 @@ class Window(QMainWindow):
         self.status.hide()
         footer.addWidget(self.status, 0, 0)
         footer.addWidget(self.notice, 0, 0)
-        content.addWidget(self.bar, 1, 0)
-        self.notice_details = NoticeDetails(self.stack, self.notice_action, self.dismiss)
-        content.addWidget(self.notice_details, 0, 0, Qt.AlignBottom)
+        content.addWidget(self.bar)
+        self.notice_details = NoticeDetails(self)
         shell.addWidget(stage, 1)
         self.engine = self.settings.value("officeEngine", "auto")
         if self.engine not in ENGINES:
@@ -1905,6 +1901,7 @@ class Window(QMainWindow):
         self.notice_fn = fn
         self.notice_owner = owner
         self.notice.show()
+        self.notice_details.sync_action()
         self.status.setEnabled(False)
         self.notice.raise_()
         if hasattr(self.bar, "_outgoing"):
