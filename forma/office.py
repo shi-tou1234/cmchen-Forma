@@ -328,10 +328,10 @@ def convert(p, k, target, o, out, progress, work):
         return "正文和表格重排，不含嵌图、公式、页眉页脚"
     if (k, target) in (("csv", "xlsx"), ("xlsx", "csv")) and not office():
         return sheet_data(src, k, out)
-    if k == "pptx" and target == "txt":
+    if k == "pptx" and target in ("txt", "md"):
         from .slides import extract_text
 
-        return extract_text(src, out("txt"), o, progress)
+        return extract_text(src, out(target), target, o, progress)
     if k in SLIDE and target in ("png", "jpg"):
         slides = render_pdf(src, work, o.get("engine", "auto"))
         return pdf.convert([slides], ["pdf"], target, o, out, progress)

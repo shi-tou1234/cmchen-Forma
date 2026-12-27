@@ -1019,7 +1019,7 @@ class Convert(QWidget):
                 params["pw"] = ""
             if t in PDF_EXPORTS and params["pw"]:
                 params["newpw"] = params["pw"]
-            if group[0]["kind"] == "pptx" and t == "txt":
+            if group[0]["kind"] == "pptx" and t in ("txt", "md"):
                 params.update(self.slides.options())
             jobs.append(self.host.job(group, t, params, name, self.folder.text()))
         self.host.enqueue(jobs)

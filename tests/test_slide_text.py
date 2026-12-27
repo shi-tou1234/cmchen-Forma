@@ -205,3 +205,86 @@ def test_mixed_text_export_only_sends_slide_options_to_pptx(win, tmp_path, monke
     assert "speaker_notes" not in jobs[1]["options"]
     view.table.selectRow(1)
     assert view.slides.isHidden() and not view.slides.options()
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_pptx_to_markdown_is_local_and_preserves_grouped_tables(tmp_path, monkeypatch, installed):
+    monkeypatch.setattr(core, "office", lambda: "present" if installed else None)
+    monkeypatch.setattr(core, "registered", lambda *_: False)
+    monkeypatch.setattr(office, "run_lo", lambda *args: pytest.fail("must not use LibreOffice"))
+    assert "md" in core.targets("pptx")
+    assert "md" not in core.targets("ppt") and "md" not in core.targets("odp")
+    src = sample(tmp_path)
+    result = execute(job(src, "md", speaker_notes=True), tmp_path)
+    path = tmp_path / result["files"][0][0]
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith("# 第 1 页\n\n汇报题目\n\n设备分组")
+    assert "清单<br>分项" in text
+    assert "| 编号 | 数量 |\n| --- | --- |\n| 0009 | 2 |\n| 0010 |  |" in text
+    assert "## 演讲者备注\n\n演讲者专用的提示\n\n# 第 2 页\n\n# 第 3 页" in text
+    assert "Markdown" in result["note"] and core.detect(path) == "md"
+    soup = office.clean_markup(path, "md")
+    assert [title.text for title in soup.find_all("h1")] == ["第 1 页", "第 2 页", "第 3 页"]
+    assert [[cell.text for cell in row.find_all(["td", "th"])] for row in soup.table.find_all("tr")] == [
+        ["编号", "数量"], ["0009", "2"], ["0010", ""]
+    ]
+
+
+def test_markdown_preserves_literal_text_without_links_extra_headings_or_active_html(tmp_path):
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    literal = '# 成员 *名单* <i>原文</i> & 物料 [查看](https://example.invalid)'
+    text_box(slide.shapes, literal)
+    text_box(slide.shapes, "1. 序号为正文")
+    text_box(slide.shapes, "![外链](https://example.invalid/test.png)")
+    text_box(slide.shapes, "2026-12-27 + 3.14")
+    table = slide.shapes.add_table(2, 2, 0, 0, Inches(5), Inches(2)).table
+    table.cell(0, 0).text = "A|B"
+    table.cell(0, 1).text = r"C:\材料"
+    table.cell(1, 0).text = "01|02\n第二行"
+    table.cell(1, 1).text = "<img src='bad'>"
+    slide.notes_slide.notes_text_frame.text = "## 不应成为新标题\n<x>备注</x>"
+    path = tmp_path / "标记.pptx"
+    deck.save(path)
+    saved = Path(run(job(path, "md", speaker_notes=True))["paths"][0])
+    soup = office.clean_markup(saved, "md")
+    assert len(soup.find_all("h1")) == len(soup.find_all("h2")) == 1
+    assert not soup.find(["em", "i", "ol", "a", "img"])
+    assert literal in soup.get_text() and "![外链](https://example.invalid/test.png)" in soup.get_text()
+    assert "## 不应成为新标题" in soup.get_text() and "<x>备注</x>" in soup.get_text()
+    assert [cell.text for cell in soup.table.find_all("th")] == ["A|B", r"C:\材料"]
+    cells = soup.table.find_all("td")
+    assert len(cells) == 2 and cells[0].find("br") and cells[1].text == "<img src='bad'>"
+    assert "2026-12-27 + 3.14" in saved.read_text(encoding="utf-8")
+
+
+def test_new_format_requires_a_new_choice_about_notes_and_hidden_slides(win, app, tmp_path):
+    view = win.home
+    src = with_notes(tmp_path)
+    select_text(view, src)
+    view.slides.notes.click()
+    view.slides.hidden.click()
+    view.target.setCurrentIndex(view.outputs.index("md"))
+    assert view.slides.isVisible() and not view.slides.options()
+    view.slides.notes.click()
+    (out,) = saved_files(win, app, view.start)
+    assert out.suffix == ".md"
+    text = out.read_text(encoding="utf-8")
+    assert "讲稿1" in text and "讲稿2" not in text and "正文内容2" not in text
+    assert "# 第 3 页" in text
+
+
+def test_slide_markdown_keeps_leading_equals_indents_and_fences_as_text(tmp_path):
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    values = ["=SUM(1,2)", "-12.50", "    0004", "\t编号", "~~~", "中间内容", "~~~", "尾页"]
+    for value in values:
+        text_box(slide.shapes, value)
+    path = tmp_path / "编号.pptx"
+    deck.save(path)
+    saved = execute(job(path, "md"), tmp_path)
+    output = tmp_path / saved["files"][0][0]
+    soup = office.clean_markup(output, "md")
+    assert [p.text for p in soup.find_all("p")] == values
+    assert not soup.find(["pre", "code"])
+    assert "\n-12.50\n" in output.read_text(encoding="utf-8")

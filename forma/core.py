@@ -73,6 +73,8 @@ def destination(k, kinds):
         }.get(k, "每页转成 " + label(k) if k in RASTER else label(k))
     if group <= set(SLIDE) and k in ("jpg", "png"):
         return "每页转成 " + label(k)
+    if group == {"pptx"} and k in ("txt", "md"):
+        return "按页提取文字 (.txt)" if k == "txt" else "按页提取 Markdown (.md)"
     if k == "pdf" and len(kinds) > 1:
         return "分别存为 PDF"
     return label(k)
@@ -257,7 +259,7 @@ def targets(k, engine="auto"):
                 if k == "pptx":
                     result.extend(["png", "jpg"])
         if k == "pptx":
-            result.append("txt")
+            result.extend(["txt", "md"])
         return result
     return []
 

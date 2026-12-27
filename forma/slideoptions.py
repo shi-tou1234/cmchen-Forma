@@ -27,8 +27,8 @@ class SlideOptions(QWidget):
 
     def set_scope(self, items, target):
         scope = None
-        if target == "txt" and any(item["kind"] == "pptx" for item in items):
-            scope = tuple((item["path"], item["mtime"]) for item in items)
+        if target in ("txt", "md") and any(item["kind"] == "pptx" for item in items):
+            scope = target, tuple((item["path"], item["mtime"]) for item in items)
         if self.scope != scope:
             self.scope = scope
             self.notes.setChecked(False)
