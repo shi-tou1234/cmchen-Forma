@@ -1977,8 +1977,10 @@ class Window(QMainWindow):
             self.enqueue(jobs)
 
     def completed(self, record):
-        # A background save must not replace a pending import or its cancel action.
-        if self.reader or (self.notice.isVisible() and self.notice_fn and not self.dismiss.isActive()):
+        # Keep an active read, a pending decision or a list the user is reading.
+        if self.reader or self.notice_details.isVisible():
+            return
+        if self.notice.isVisible() and self.notice_fn and not self.dismiss.isActive():
             return
         if record["state"] == "已完成":
             paths = record["paths"]

@@ -187,6 +187,45 @@ def test_page_and_layer_warnings_keep_the_current_document(win, app, tmp_path, m
     assert editor.state() == original and win.stack.currentWidget() == editor
 
 
+def test_background_completions_preserve_the_reading_position_and_live_queue(win, app):
+    win.resize(360, 640)
+    win.set_motion(True)
+    app.processEvents()
+    waiting = {"state": "等待中"}
+    win.tasks.rows.append(waiting)
+    try:
+        win.queue_status()
+        assert win.status.isEnabled() and win.view_tasks.isVisible()
+        errors = "\n".join(f"文件 {i} 无法打开，请检查所在目录。" for i in range(80))
+        win.message("80 个文件未能打开", details=errors)
+        win.notice_action.click()
+        app.processEvents()
+        details = win.notice_details
+        assert not win.status.isEnabled() and details.hasFocus()
+        QTest.keyClick(details, Qt.Key_PageDown)
+        position = details.verticalScrollBar().value()
+        assert position > 0
+        for row in (
+            {"state": "已完成", "paths": ["另一份.png"], "note": ""},
+            {"state": "失败", "note": "保存位置已移动"},
+            {"state": "已取消", "note": "任务已取消"},
+        ):
+            win.completed(row)
+            win.queue_status()
+            app.processEvents()
+            assert details.isVisible() and details.hasFocus() and details.toPlainText() == errors
+            assert details.verticalScrollBar().value() == position
+            assert not win.dismiss.isActive()
+        win.notice_close.click()
+        assert win.status.isEnabled() and win.view_tasks.isVisible() and details.isHidden()
+        assert "剩余 1 项" in win.status_text.text()
+        win.view_tasks.click()
+        assert win.stack.currentWidget() == win.tasks
+    finally:
+        win.tasks.rows.remove(waiting)
+        win.queue_status()
+
+
 def observe_results(monkeypatch, view):
     class Result(dict):
         pass

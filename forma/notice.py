@@ -32,7 +32,7 @@ class NoticeDetails(QPlainTextEdit):
                 self.place()
             elif obj is self.host.notice_label:
                 self.sync_action()
-        return False
+        return super().eventFilter(obj, event)
 
     def sync_action(self):
         if not self.reasons or not self.isHidden():
