@@ -7,7 +7,7 @@ import pytest
 from PIL import Image
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QInputDialog
+from PySide6.QtWidgets import QInputDialog, QLineEdit
 
 from forma.jobs import run
 from test_pdf_preview import inspect_preview, sample
@@ -128,3 +128,104 @@ def test_first_pdf_replaced_with_an_image_never_opens_the_image_reader(win, app,
         assert "Restored" in dialog.bookmarks.currentText()
 
     inspect_preview(win, path, inspect)
+
+
+def test_password_retry_stays_in_the_preview_and_respects_updated_copy_rights(win, app, tmp_path, monkeypatch):
+    src = manual(tmp_path, ["Before"])
+    prompts = []
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a: (prompts.append(True), False))
+    secret = "temporary-reader"
+    dialogs = []
+
+    def inspect(dialog):
+        dialogs.append(dialog)
+        dialog.text_btn.click()
+        wait_for(app, lambda: dialog.transcript.toPlainText() == "Before")
+        old = src.stat().st_mtime_ns
+        manual(tmp_path, ["After"], secret, copy=False)
+        os.utime(src, ns=(old + 2_000_000_000,) * 2)
+        dialog.text_btn.click()
+        dialog.text_btn.click()
+        wait_for(app, lambda: "已变更" in dialog.status.text())
+        dialog.retry.click()
+        wait_for(app, lambda: completed(dialog) and "密码" in dialog.status.text())
+        assert dialog.password.isVisible() and dialog.password.echoMode() == QLineEdit.Password
+        assert not dialog.retry.isEnabled()
+        dialog.password.setText("wrong")
+        dialog.retry.click()
+        assert not dialog.password.text()
+        wait_for(app, lambda: completed(dialog) and dialog.password.isVisible())
+        assert not dialog.transcript.toPlainText() and "wrong" not in dialog.status.text()
+        dialog.password.setText(secret)
+        QTest.keyClick(dialog.password, Qt.Key_Return)
+        wait_for(app, dialog.sheet.isVisible)
+        assert not dialog.password.text() and dialog.password.isHidden()
+        assert not dialog.transcript.toPlainText() and "限制复制" in dialog.transcript.placeholderText()
+        assert "After" in dialog.bookmarks.currentText()
+
+    inspect_preview(win, src, inspect)
+    assert prompts == [] and secret not in str(win.settings.value("history"))
+    assert not dialogs[0].pw
+
+
+def test_initial_mistyped_password_does_not_reopen_the_prompt(win, app, tmp_path, monkeypatch):
+    secret = "current-reader"
+    src = manual(tmp_path, ["Review"], secret)
+    prompts = []
+
+    def enter(*args):
+        prompts.append(True)
+        return "mistyped", len(prompts) == 1
+
+    def inspect(dialog):
+        assert dialog.password.isVisible() and not dialog.password.text()
+        dialog.password.setText(secret)
+        dialog.retry.click()
+        wait_for(app, dialog.sheet.isVisible)
+        assert "Review" in dialog.bookmarks.currentText()
+
+    monkeypatch.setattr(QInputDialog, "getText", enter)
+    inspect_preview(win, src, inspect)
+    assert len(prompts) == 1 and secret not in str(win.settings.value("history"))
+
+
+def test_later_locked_part_can_unlock_the_series_if_the_first_is_missing(win, app, tmp_path, monkeypatch):
+    secret = "series-reader"
+    src = sample(tmp_path, secret)
+    win.home.open([str(src)])
+    win.home.folder.setText(str(tmp_path))
+    win.home.target.setCurrentIndex(win.home.outputs.index("split"))
+    win.home.password.setText(secret)
+    first, second, third = saved_files(win, app, win.home.start)
+    moved = first.rename(tmp_path / "暂存.pdf")
+    win.goto(4)
+    win.tasks.table.selectRow(0)
+    # Simulate reopening a persisted task, which contains paths but no job or password.
+    record = {"split": True, "paths": list(map(str, (first, second, third)))}
+    monkeypatch.setattr(win.tasks, "chosen", lambda: record)
+    prompts = []
+    monkeypatch.setattr(QInputDialog, "getText", lambda *args: (prompts.append(True), False))
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *args: (prompts.append(True), False))
+
+    def inspect(dialog):
+        assert dialog.retry.isVisible() and not dialog.password.isVisible()
+        dialog.next_file.click()
+        wait_for(app, lambda: completed(dialog))
+        assert dialog.password.isVisible()
+        dialog.password.setText("unfinished")
+        dialog.next_file.click()
+        assert not dialog.password.text()
+        wait_for(app, lambda: completed(dialog))
+        assert dialog.password.isVisible() and not dialog.retry.isEnabled()
+        dialog.password.setText(secret)
+        dialog.retry.click()
+        wait_for(app, dialog.sheet.isVisible)
+        assert dialog.sheet.page.toImage().pixelColor(10, 10).name() == "#0000ff"
+        moved.rename(first)
+        dialog.files.setCurrentIndex(0)
+        wait_for(app, lambda: completed(dialog))
+        assert dialog.sheet.isVisible() and not dialog.password.text()
+        assert dialog.sheet.page.toImage().pixelColor(10, 10).name() == "#ff0000"
+
+    inspect_preview(win, first, inspect, from_history=True)
+    assert not prompts and secret not in str(win.settings.value("history"))

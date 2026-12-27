@@ -24,6 +24,7 @@ class PDFPreview(ResultPreview):
         super().__init__(parent, series)
         self.path = path
         self.pw = pw
+        self.file_pw = ""
         self.term = ""
         self.matches = []
         self.setWindowTitle("结果预览  ·  " + Path(self.path).name)
@@ -100,7 +101,15 @@ class PDFPreview(ResultPreview):
         search = row(self.status, self.previous_match, self.next_match, g=4)
         search.layout().setStretch(0, 1)
         feedback.addWidget(search)
+        self.password = QLineEdit()
+        self.password.setEchoMode(QLineEdit.Password)
+        self.password.setAccessibleName("此 PDF 的打开密码")
+        self.password.setPlaceholderText("输入这份 PDF 的打开密码")
+        self.password.setMaximumWidth(300)
+        feedback.addWidget(self.password, 0, Qt.AlignCenter)
         self.retry = btn("重新读取", self.reload)
+        self.password.textChanged.connect(lambda text: self.retry.setEnabled(bool(text)))
+        self.password.returnPressed.connect(self.retry.click)
         self.retry.setToolTip("F5 读取原路径当前的 PDF")
         feedback.addWidget(self.retry, 0, Qt.AlignCenter)
         feedback.addStretch()
@@ -202,11 +211,16 @@ class PDFPreview(ResultPreview):
 
     def change_file(self, index):
         self.path = self.series[index]
+        self.file_pw = ""
         self.setWindowTitle("结果预览  ·  " + Path(self.path).name)
         self.open_file()
 
     def reload(self):
         # Only an explicit retry may accept replacement contents.
+        if not self.failed:
+            return
+        if not self.password.isHidden():
+            self.file_pw = self.password.text()
         self.mtimes.pop(self.path, None)
         self.open_file()
 
@@ -296,17 +310,20 @@ class PDFPreview(ResultPreview):
             include_bookmarks=self.need_bookmarks,
             include_text=self.text_btn.isChecked(),
             page=self.page.value() - 1,
-            pw=self.pw,
+            pw=self.file_pw or self.pw,
             query=self.term,
             find=self.matches is None,
         )
 
-    def set_feedback(self, failed):
+    def set_feedback(self, failed, *, locked=False):
         self.failed = failed
         self.splitter.setVisible(not failed)
         self.layout().setStretchFactor(self.feedback, int(failed))
         self.problem.setVisible(failed)
+        self.password.clear()
+        self.password.setVisible(locked)
         self.retry.setVisible(failed)
+        self.retry.setEnabled(not locked)
         self.query.setEnabled(not failed)
         self.find_btn.setEnabled(not failed and bool(self.query.text().strip()))
         self.text_btn.setEnabled(not failed)
@@ -314,8 +331,12 @@ class PDFPreview(ResultPreview):
         self.status.setAlignment(Qt.AlignCenter if failed else Qt.AlignLeft | Qt.AlignVCenter)
 
     def load_error(self, message):
+        self.file_pw = ""
         self.reset_file()
-        self.set_feedback(True)
+        locked = "PDF 需要正确的打开密码" in message
+        self.set_feedback(True, locked=locked)
+        if locked:
+            self.password.setFocus()
         self.navigation()
         title = f"第 {self.files.currentIndex() + 1} 份" if self.series else "这份 PDF"
         self.problem.setText(title + "暂时无法预览")
@@ -324,6 +345,10 @@ class PDFPreview(ResultPreview):
         super().load_error(message)
 
     def display(self, result):
+        # If the first part was missing, keep the first working password for
+        # the series. A different password on a replacement stays local to it.
+        if self.series and self.file_pw and not self.pw:
+            self.pw, self.file_pw = self.file_pw, ""
         self.zoom.setEnabled(True)
         info = result["items"][0]
         if "bookmarks" in info:
@@ -351,6 +376,8 @@ class PDFPreview(ResultPreview):
 
     def done(self, result):
         self.pw = ""
+        self.file_pw = ""
+        self.password.clear()
         self.set_bookmarks([])
         self.clear_text()
         super().done(result)

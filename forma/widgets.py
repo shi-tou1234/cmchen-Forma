@@ -502,7 +502,7 @@ def probe(parent, paths, view="", *, on_error=None, **opts):
     if task.error:
         if task.stop.is_set():
             return None
-        if "PDF 需要正确的打开密码" in task.error:
+        if "PDF 需要正确的打开密码" in task.error and not (on_error and opts.get("pw")):
             from PySide6.QtWidgets import QInputDialog, QLineEdit
 
             password, ok = QInputDialog.getText(
@@ -511,11 +511,10 @@ def probe(parent, paths, view="", *, on_error=None, **opts):
             if ok and password:
                 opts["pw"] = password
                 return probe(parent, paths, view, on_error=on_error, **opts)
+        elif on_error:
+            on_error(task.error)
         else:
-            if on_error:
-                on_error(task.error)
-            else:
-                warn(parent, task.error)
+            warn(parent, task.error)
         return None
     task.result["pw"] = opts.get("pw", "")
     return task.result
