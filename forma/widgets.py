@@ -3,11 +3,12 @@
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QEventLoop, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QByteArray, QEventLoop, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QComboBox,
     QDialog,
     QFrame,
@@ -17,16 +18,22 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QProgressDialog,
-    QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
 from .jobs import run
+from .motion import Button, Card, Tween, transition
 
 ICONS = {
+    "chevron": "M9 6l6 6-6 6",
+    "done": "M4 12l5 5L20 6",
+    "error": "M12 7v6m0 4v.2M12 2a10 10 0 1 1-.01 0",
+    "clock": "M12 6v6l4 2M12 2a10 10 0 1 1-.01 0",
+    "cancel": "M6 6l12 12M18 6L6 18",
     "convert": "M3 7h17l-4-4M21 17H4l4 4",
     "image": "M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2M3 17l5-5 4 4 5-6 4 5M8 7a1 1 0 1 0 .01 0",
     "pdf": "M6 3h8l5 5v13H6Z M14 3v6h5M9 13h7M9 17h5",
@@ -68,68 +75,81 @@ def icon(name, color="#64837b", size=22):
     return QIcon(pm)
 
 
-def theme(dark):
+def theme(root, dark):
     bg, paper, ink, sub, line, accent, soft, hover, fg = (
-        ("#161c20", "#20292e", "#edf4f3", "#a1b2b6", "#354347", "#8addbc", "#25463e", "#303f43", "#102b23")
+        ("#161c20", "#20292e", "#edf4f3", "#a1b2b6", "#354347", "#8addbc", "#204b42", "#303f43", "#102b23")
         if dark
         else (
-            "#f7f8f6",
+            "#f5f7f9",
             "#ffffff",
-            "#162e2a",
-            "#60726e",
-            "#dfe7e3",
-            "#146553",
-            "#e1f3eb",
-            "#edf3ef",
+            "#182d32",
+            "#62737d",
+            "#dfe6e9",
+            "#08745f",
+            "#dcf3eb",
+            "#eff4f6",
             "#ffffff",
         )
     )
     app = QApplication.instance()
-    if app.property("forma_theme") == str(dark):
-        return
-    app.setProperty("forma_theme", str(dark))
+    for key, value in dict(
+        paper=paper, ink=ink, sub=sub, accent=accent, fg=fg, soft=soft, line=line, hover=hover
+    ).items():
+        app.setProperty("forma_" + key, value)
+    root.editor.view.set_tiles(dark)
+    for b in root.findChildren(Button):
+        if hasattr(b, "glyph"):
+            tint = fg if b.objectName() == "primary" else sub
+            art = icon(b.glyph, tint)
+            if b.isCheckable():
+                art.addPixmap(icon(b.glyph, accent).pixmap(QSize(22, 22), 2.0), QIcon.Normal, QIcon.On)
+            b.setIcon(art)
     from .core import DATA
 
     arrow, up, check = [(DATA / (n + ".svg")).as_posix() for n in ("down", "up", "check")]
-    app.setStyleSheet(f"""
-QWidget {{ font-family:'Microsoft YaHei UI';font-size:13px;color:{ink}; }}
+    root.setStyleSheet(f"""
+QWidget {{ font-family:'Microsoft YaHei UI';font-size:14px;color:{ink}; }}
 QMainWindow, QDialog, QMessageBox, #page {{background:{bg};}}
 QFrame#panel, QFrame#rail {{background:{paper};border:1px solid {line};border-radius:13px;}}
-QFrame#rail {{background:{"#172422" if dark else "#ecf2ee"};border-radius:0;border:0;border-right:1px solid {line};}}
-QFrame#notice {{border-radius:10px;background:{"#263f3b" if dark else "#e1f1e9"};border:1px solid {"#305548" if dark else "#cde7da"};}}
+QFrame#rail {{background:{"#182125" if dark else "#ffffff"};border-radius:0;border:0;border-right:1px solid {line};}}
+QFrame#notice {{border-radius:8px;background:{"#263f3b" if dark else "#e1f1e9"};border:1px solid {"#305548" if dark else "#cde7da"};}}
 QFrame#quick {{background:{paper};border:1px solid {line};border-radius:14px;}}
-QFrame#quick:hover {{background:{soft};border-color:{accent};}}
-QLabel#small {{font-size:12px;font-weight:600;color:{sub};padding:4px 8px;}}
-QLabel#hero {{font-weight:650;font-size:22px;}}
+
+QLabel#small {{font-size:12px;font-weight:600;color:{sub};padding:4px 13px;}}
+QLabel#hero {{font-weight:700;font-size:23px;}}
 QLabel#guide {{font-size:14px;color:{sub};}}
 QLabel#alert {{font-size:13px;color:{"#ffc795" if dark else "#9a5318"};}}
 QLabel#big {{font-size:18px;font-weight:600;}}
 QLabel {{background:transparent;}}
-QLabel#title {{font-size:24px;font-weight:700;}}
+QLabel#title {{font-size:25px;font-weight:700;}}
 QLabel#brand {{font-size:24px;font-weight:700;font-family:'Segoe UI';}}
 QLabel#h2 {{font-size:15px;font-weight:600;}}
 QLabel#muted {{color:{sub};font-size:12px;}}
 QLabel#badge {{color:{accent};background:{soft};border-radius:8px;padding:5px 9px;font-size:12px;}}
 QPushButton,QToolButton,QComboBox,QLineEdit,QSpinBox,QFontComboBox {{
-background:{paper};border:1px solid {line};border-radius:7px;padding:6px 10px;min-height:19px;}}
+background:{paper};border:1px solid {line};border-radius:9px;padding:6px 10px;min-height:19px;}}
 QPushButton:hover,QToolButton:hover,QComboBox:hover {{background:{hover};border-color:{sub};}}
-QPushButton:checked,QToolButton:checked,QPushButton#nav:checked {{background:{soft};color:{accent};font-weight:600;}}
-QPushButton#primary {{background:{accent};color:{fg};border:0;padding:9px 17px;font-weight:600;}}
+QPushButton:checked,QToolButton:checked,QPushButton#nav:checked {{background:{soft};color:{accent};}}
+QPushButton#primary {{background:{accent};color:{fg};border:0;padding:11px 20px;border-radius:11px;font-size:15px;font-weight:600;}}
 QPushButton#primary:hover {{background:{"#67cda6" if dark else "#0c7961"};}}
 QPushButton#nav,QPushButton#link,QToolButton {{border:0;background:transparent;text-align:left;padding:9px 12px;}}
-QPushButton#nav {{min-height:25px;font-size:14px;padding:9px 13px;border-radius:10px;color:{sub};}}
-QPushButton#nav:checked {{background:{paper};color:{accent};}}
-QPushButton#tool {{text-align:left;padding:6px 7px;border:0;}}
+QPushButton#nav {{min-height:26px;font-size:15px;padding:9px 13px;border-radius:10px;color:{ink};font-weight:400;}}
+QFrame#rail[compact=true] QPushButton#nav {{text-align:center;padding:8px 1px;}}
+QFrame#rail[compact=true] {{border:none;border-top:1px solid {line};}}
+QPushButton#tab {{border:0;padding:7px 3px;color:{sub};background:{hover};}}
+QPushButton#tab:checked {{color:{accent};background:{soft};font-weight:600;}}
+QPushButton#fold:checked {{color:{accent};}}
+QPushButton#nav:checked {{background:transparent;color:{accent};font-weight:600;}}
+QPushButton#tool {{text-align:left;padding:8px 7px;border:0;}}
 QPushButton#tool:checked {{background:{soft};}}
 QPushButton#link:checked {{background:transparent;}}
-QPushButton#primary {{padding:11px 20px;border-radius:9px;font-size:14px;}}
-QPushButton:pressed,QPushButton#nav:pressed,QPushButton#link:pressed {{background:{soft};padding-top:9px;}}
+QPushButton#fold {{text-align:left;padding:5px 6px 5px 24px;border:none;color:{accent};background:transparent;}}
 QPushButton#primary:pressed {{background:{"#48bc9b" if dark else "#0e4d40"};}}
 QPushButton:focus {{outline:0;}}
 QPushButton#quiet {{background:transparent;border:0;color:{sub};font-weight:500;}}
 QPushButton#quiet:hover {{background:{hover};color:{accent};}}
 QPushButton#nav:hover,QPushButton#link:hover,QToolButton:hover {{background:{hover};}}
-QPushButton#link {{padding:5px;color:{accent};}}
+QPushButton#link,QPushButton#order {{padding:5px;color:{accent};}}
 QPushButton:disabled,QPushButton#primary:disabled,QToolButton:disabled,QComboBox:disabled {{background:{hover};color:{sub};}}
 QComboBox,QSpinBox {{padding:5px 8px;}}
 QComboBox::drop-down {{border:none;width:26px;}}
@@ -138,25 +158,33 @@ QSpinBox::up-button,QSpinBox::down-button {{border:none;width:18px;margin-right:
 QSpinBox::up-arrow {{image:url("{up}");height:9px;width:9px;}}
 QSpinBox::down-arrow {{image:url("{arrow}");height:9px;width:9px;}}
 QCheckBox::indicator,QListWidget::indicator {{border:1px solid {sub};border-radius:4px;width:14px;height:14px;background:{paper};}}
-QCheckBox::indicator:checked,QListWidget::indicator:checked {{background:#197159;image:url("{check}");border-color:#197159;}}
+QListWidget::indicator:checked {{background:#197159;image:url("{check}");border-color:#197159;}}
 QLineEdit:focus,QSpinBox:focus {{border-color:{accent};}}
 QScrollArea,QStackedWidget,QScrollArea>QWidget>QWidget {{border:0;background:transparent;}}
 QTableWidget,QListWidget,QPlainTextEdit,QTextEdit,QAbstractItemView {{background:{paper};border:1px solid {line};border-radius:8px;selection-background-color:{soft};selection-color:{accent};outline:none;gridline-color:{line};}}
 QListWidget::item {{padding:6px;border-radius:5px;}}
-QTableWidget::item {{padding:5px;border-bottom:1px solid {line};}}
-QHeaderView::section {{padding:8px;background:{hover};color:{sub};border:none;font-weight:500;}}
+QTableWidget::item {{padding:8px;border-bottom:1px solid {line};}}
+QScrollBar:horizontal {{background:transparent;height:10px;}}
+QScrollBar::handle:horizontal {{background:{line};min-width:30px;border-radius:4px;}}
+QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal {{width:0;}}
 QScrollBar:vertical {{background:transparent;width:10px;}}
-QScrollBar::handle:vertical {{background:{line};min-height:30px;border-radius:4px;}}
+QScrollBar::handle:vertical {{background:{"#4a5e60" if dark else "#c9d6d1"};min-height:30px;border-radius:4px;}}
+QScrollBar::handle:vertical:hover {{background:{sub};}}
+QTableWidget::item:hover,QListWidget::item:hover {{background:{hover};}}
+QTableWidget::item:selected,QListWidget::item:selected {{background:{soft};color:{accent};}}
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {{height:0;}}
 QProgressBar {{border:0;background:{hover};border-radius:4px;text-align:center;}}
 QProgressBar::chunk {{background:{accent};border-radius:4px;}}
 QSlider::groove:horizontal {{height:4px;border-radius:2px;background:{line};}}
 QSlider::sub-page:horizontal {{background:{accent};border-radius:2px;}}
 QSlider::handle:horizontal {{width:12px;margin:-4px 0;border-radius:6px;background:{accent};}}
-QFrame#drop {{background:{paper};border:2px dashed {"#446961" if dark else "#c3d9cf"};border-radius:20px;}}
-QFrame#drop:hover {{border-color:{accent};}}
-QTableWidget::item {{padding:8px;}}
-QHeaderView::section {{background:{paper};border-bottom:1px solid {line};padding:11px 8px;}}
+QFrame#drop {{background:{paper};border:1px solid {line};border-radius:19px;}}
+QFrame#drop QPushButton#primary {{padding:13px 28px;}}
+QHeaderView {{background:transparent;border:0;}}
+QTableWidget {{font-size:13px;}}
+QHeaderView::section {{font-size:13px;font-weight:500;color:{sub};border:none;background:{"#263237" if dark else "#edf2f5"};border-bottom:1px solid {line};padding:11px 8px;}}
+QHeaderView::section:first {{border-top-left-radius:8px;}}
+QHeaderView::section:last {{border-top-right-radius:8px;}}
 QComboBox QAbstractItemView {{padding:4px;background:{paper};}}
 QComboBox {{padding:7px 23px 7px 10px;}}
 QCheckBox {{spacing:7px;min-height:24px;}}
@@ -189,7 +217,7 @@ def box(parent=None, h=False, m=0, g=8):
 
 
 def panel(m=15, h=False, g=9, kind="panel"):
-    w = QFrame()
+    w = Card() if kind in ("quick", "drop") else QFrame()
     w.setObjectName(kind)
     return w, box(w, h, m, g)
 
@@ -217,10 +245,11 @@ def lbl(text, style="", wrap=False):
 
 
 def btn(text, fn, style="", pic=None):
-    w = QPushButton(text)
+    w = Button(text)
     w.setCursor(Qt.PointingHandCursor)
     w.setObjectName(style)
     if pic:
+        w.glyph = pic
         w.setIcon(icon(pic))
     if fn:
         w.clicked.connect(lambda checked=False: fn())
@@ -247,18 +276,41 @@ def scroll(w, width=0):
     s = QScrollArea()
     s.setWidgetResizable(True)
     s.setWidget(w)
+    viewport = s.viewport()
+
+    def cancel_transition():
+        if hasattr(viewport, "_outgoing"):
+            viewport._outgoing.clear()
+
+    s.verticalScrollBar().valueChanged.connect(cancel_transition)
     if width:
         s.setFixedWidth(width)
     return s
 
 
 def fold(layout, text, content, opened=False):
-    b = btn("", None, "link")
+    b = btn(text, None, "fold")
     b.setCheckable(True)
+    b.angle = 0.0
+
+    def rotate(angle):
+        b.angle = angle
+        b.update()
+
+    b.rotation = Tween(b, rotate)
 
     def changed(v):
+        if b.isVisible():
+            parent = b.parentWidget()
+            while parent.parentWidget() and not isinstance(parent.parentWidget(), QScrollArea):
+                parent = parent.parentWidget()
+            rect = parent.rect()
+            rect.setTop(b.mapTo(parent, b.rect().bottomLeft()).y() + 1)
+            layer = transition(parent, 5 if v else -5, rect)
+            if layer:
+                layer.cache_region()
         content.setVisible(v)
-        b.setText(("▾  " if v else "▸  ") + text)
+        b.rotation.go(b.angle, 90.0 if v else 0.0)
 
     b.toggled.connect(changed)
     b.setChecked(opened)
@@ -266,6 +318,78 @@ def fold(layout, text, content, opened=False):
     layout.addWidget(b)
     layout.addWidget(content)
     return b
+
+
+class Panes(QWidget):
+    """Keep the same live views and focus chain when columns no longer fit."""
+
+    def __init__(self, titles, threshold, initial=0, gap=8):
+        super().__init__()
+        self.threshold = threshold
+        self.index = initial
+        self.compact = False
+        layout = box(self)
+        self.tabs = QWidget()
+        tabs = box(self.tabs, True, g=4)
+        self.group = QButtonGroup(self)
+        for i, title in enumerate(titles):
+            b = btn(title, lambda n=i: self.select(n), "tab")
+            b.setCheckable(True)
+            self.group.addButton(b, i)
+            tabs.addWidget(b, 1)
+        self.group.button(initial).setChecked(True)
+        self.tabs.hide()
+        layout.addWidget(self.tabs)
+        self.body = QWidget()
+        self.columns = box(self.body, True, g=gap)
+        layout.addWidget(self.body, 1)
+        self.views = []
+
+    def add(self, view, width=0):
+        self.views.append((view, width))
+        self.columns.addWidget(view, 0 if width else 1)
+        if width:
+            view.setFixedWidth(width)
+
+    def select(self, index):
+        if self.index == index:
+            return
+        if self.compact:
+            transition(self.body, -5 if index > self.index else 5)
+        self.index = index
+        self.group.button(index).setChecked(True)
+        self.arrange()
+
+    def arrange(self):
+        for i, (view, width) in enumerate(self.views):
+            if width:
+                view.setMinimumWidth(0 if self.compact else width)
+                view.setMaximumWidth(16777215 if self.compact else width)
+            view.setVisible(not self.compact or i == self.index)
+
+    def resizeEvent(self, event):
+        compact = self.width() < self.threshold
+        if compact != self.compact:
+            self.compact = compact
+            self.tabs.setVisible(compact)
+            self.arrange()
+        super().resizeEvent(event)
+
+
+class Elided(QLabel):
+    def __init__(self, text=""):
+        super().__init__(text)
+        self.setTextFormat(Qt.PlainText)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.drawText(
+            self.rect(),
+            Qt.AlignVCenter | Qt.AlignLeft,
+            self.fontMetrics().elidedText(self.text(), Qt.ElideMiddle, self.width()),
+        )
+        p.end()
 
 
 class Location(QLineEdit):
@@ -288,7 +412,7 @@ class Location(QLineEdit):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         rect = self.rect().adjusted(0, 0, -1, -1)
-        p.setPen(QColor("#739288"))
+        p.setPen(QColor(QApplication.instance().property("forma_line")))
         p.drawRoundedRect(rect, 8, 8)
         p.setPen(self.palette().text().color())
         p.drawPixmap(8, (self.height() - 16) // 2, self.folder_icon)
@@ -349,7 +473,13 @@ def probe(parent, paths, view="", **opts):
     dialog = QProgressDialog("正在本机读取文件…", "取消", 0, 100, parent)
     dialog.setWindowTitle("Forma")
     dialog.setWindowModality(Qt.ApplicationModal)
-    dialog.setMinimumDuration(250)
+    # QProgressDialog's built-in estimate can show after the next dialog opens.
+    dialog.setMinimumDuration(2_147_483_647)
+    dialog.setAutoReset(False)
+    delay = QTimer(dialog)
+    delay.setSingleShot(True)
+    delay.timeout.connect(dialog.show)
+    delay.start(280)
     dialog.canceled.connect(task.stop.set)
     task.progress.connect(dialog.setValue)
     loop = QEventLoop()
@@ -357,8 +487,10 @@ def probe(parent, paths, view="", **opts):
     task.start()
     loop.exec()
     task.wait()
+    delay.stop()
     dialog.canceled.disconnect()
-    dialog.close()
+    dialog.reset()
+    dialog.hide()
     dialog.deleteLater()
     if task.error:
         if "PDF 需要正确的打开密码" in task.error and not task.stop.is_set():
@@ -380,7 +512,7 @@ def probe(parent, paths, view="", **opts):
 def preview(parent, path, pw=""):
     if Path(path).suffix.lower() == ".zip":
         return open_folder(path)
-    data = probe(parent, [path], "preview", pw=pw)
+    data = probe(parent, [path], "preview", pw=pw, engine=getattr(parent.window(), "engine", "auto"))
     if not data:
         return
     dialog = QDialog(parent)

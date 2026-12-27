@@ -1,13 +1,16 @@
 """Windows smoke test of the actual portable EXE. Invoke from repo root."""
 
+import argparse
 import subprocess
 import sys
 import tempfile
 import time
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
 import pymupdf as fitz
+import win32api
 import win32con
 import win32gui
 import win32process
@@ -21,6 +24,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_engine import make_dng
 
 from forma.jobs import run
+from tools.assemble import check_layout
+from tools.build_app import ROOT, icon_frames
+
+
+def check_icon(exe):
+    svg = exe.parent / "_internal/assets/forma.svg"
+    assert svg.read_bytes() == (ROOT / "assets/forma.svg").read_bytes(), "Outdated window icon"
+    expected = {im.size: im.convert("RGBA").tobytes() for im in icon_frames()}
+    module = win32api.LoadLibraryEx(str(exe), 0, win32con.LOAD_LIBRARY_AS_DATAFILE)
+    try:
+        actual = {}
+        for name in win32api.EnumResourceNames(module, win32con.RT_ICON):
+            data = win32api.LoadResource(module, win32con.RT_ICON, name)
+            with Image.open(BytesIO(data)) as im:
+                actual[im.size] = im.convert("RGBA").tobytes()
+        assert actual == expected, "EXE icon does not match assets/forma.svg"
+    finally:
+        win32api.FreeLibrary(module)
+    print("Icon OK", sorted(w for w, h in actual), flush=True)
 
 
 def desktop(exe):
@@ -112,8 +134,15 @@ def check(exe, root):
 
 
 if __name__ == "__main__":
-    exe = Path(sys.argv[1]).resolve()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("exe", type=Path)
+    parser.add_argument("--variant", choices=["full", "no-office"])
+    args = parser.parse_args()
+    exe = args.exe.resolve()
     assert exe.is_file()
+    if args.variant:
+        check_layout(exe.parent, args.variant)
+    check_icon(exe)
     desktop(exe)
     with tempfile.TemporaryDirectory(prefix="QA-中文 ") as tmp:
         with patch.object(sys, "executable", str(exe)), patch.object(sys, "frozen", True, create=True):

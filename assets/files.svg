@@ -1,22 +1,32 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 133">
-<ellipse cx="111" cy="119" rx="83" ry="8" fill="#17483d" opacity=".09"/>
-<g transform="rotate(-17 69 75)">
-<rect x="32" y="28" width="72" height="86" rx="9" fill="#82acdf"/>
-<rect x="32" y="25" width="72" height="86" rx="9" fill="#dceaff" stroke="#8eb5e5" stroke-width="1.6"/>
-<path d="M45 43h26m-26 8h18m-18 10h35m-35 8h31m-31 8h26" fill="none" stroke="#6089c2" stroke-width="4" stroke-linecap="round"/>
-</g>
-<g transform="rotate(15 161 75)">
-<rect x="119" y="31" width="71" height="83" rx="10" fill="#d18b64"/>
-<rect x="119" y="28" width="71" height="83" rx="10" fill="#ffe3d2" stroke="#e7a57d" stroke-width="1.6"/>
-<path d="M137 47h39m-39 9h39m-39 9h32m-32 9h39m-39 9h24" fill="none" stroke="#db8256" stroke-width="4" stroke-linecap="round"/>
-</g>
-<rect x="66" y="12" width="88" height="103" rx="13" fill="#155d4b"/>
-<rect x="66" y="8" width="88" height="103" rx="13" fill="#fcfffc" stroke="#246c5c" stroke-width="2"/>
-<rect x="76" y="19" width="68" height="65" rx="8" fill="#d6f1e8"/>
-<circle cx="124" cy="36" r="9" fill="#ffbd63"/>
-<path d="M76 65 94 43Q97 39 101 44L133 84H84Q76 84 76 76Z" fill="#69bba0"/>
-<path d="M87 84 119 57Q124 53 128 57L144 70V76Q144 84 136 84Z" fill="#217763"/>
-<path d="M79 96h28" stroke="#9dcfc1" stroke-width="5" stroke-linecap="round"/>
-<circle cx="149" cy="91" r="22" fill="#135d4b" stroke="#fff" stroke-width="3"/>
-<path d="M149 81v20m-10-10h20" stroke="#fff" stroke-width="3.4" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 150">
+ <defs>
+  <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#8fdbc7"/><stop offset="1" stop-color="#e7f9e0"/></linearGradient>
+  <linearGradient id="blue" x2=".9" y2="1"><stop stop-color="#86baff"/><stop offset="1" stop-color="#355ec5"/></linearGradient>
+  <linearGradient id="coral" x2=".5" y2="1"><stop stop-color="#ffb48e"/><stop offset="1" stop-color="#ed694d"/></linearGradient>
+  <linearGradient id="hill" x2=".95" y2="1"><stop stop-color="#32b798"/><stop offset="1" stop-color="#09665b"/></linearGradient>
+  <radialGradient id="shade"><stop stop-color="#0a4337" stop-opacity=".23"/><stop offset="1" stop-color="#0a4337" stop-opacity="0"/></radialGradient>
+ </defs>
+ <ellipse fill="url(#shade)" cx="130" cy="135" rx="100" ry="14"/>
+ <g transform="rotate(-18 85 90)">
+  <path fill="url(#blue)" d="M64 34h40l17 18v65q0 10-10 10H64q-11 0-11-11V45q0-11 11-11"/>
+  <path fill="#d1e4ff" d="M103 34v11q0 7 7 7h11Z"/>
+  <path fill="none" stroke="#eff7ff" stroke-width="4" stroke-linecap="round" d="M66 55h19m-19 13h37m-37 10h31m-31 10h30m-30 10h20"/>
+ </g>
+ <g transform="rotate(17 176 86)">
+  <path fill="url(#coral)" d="M151 34h40l18 18v65q0 10-10 10h-48q-11 0-11-11V45q0-11 11-11"/>
+  <path fill="#ffe2cc" d="M191 34v11q0 7 7 7h11Z"/>
+  <path fill="none" stroke="#fffaf6" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round" transform="translate(67 2) scale(.66)" d="M157 93v-13h5a4 4 0 0 1 0 8h-5m14 5V80h3q6 0 6 6.5t-6 6.5Zm15 0V80h8m-8 6h6"/>
+ </g>
+ <rect x="82" y="22" width="96" height="113" rx="15" fill="#0f443b" opacity=".14"/>
+ <rect x="85" y="17" width="90" height="112" rx="13" fill="#c5ded5"/>
+ <rect x="85" y="14" width="90" height="112" rx="13" fill="#fff" stroke="#c7e3d8"/>
+ <rect x="93" y="22" width="74" height="77" rx="8" fill="url(#sky)"/>
+ <circle cx="144" cy="42" r="10" fill="#fff7c9"/>
+ <path fill="#64b99f" d="M93 80l18-24q4-6 9 0l32 43h-51q-8 0-8-8Z"/>
+ <path fill="url(#hill)" d="M93 96q18-6 46-31 6-6 11-2l17 12v16q0 8-8 8h-58q-6 0-8-3Z"/>
+ <path stroke="#b3dace" stroke-width="5" stroke-linecap="round" d="M97 112h24"/>
+ <circle cx="168" cy="111" r="23" fill="#087762" stroke="#fff" stroke-width="4"/>
+ <path d="M168 101v20m-10-10h20" stroke="white" stroke-width="3.8" stroke-linecap="round"/>
+ <path fill="#68c4a4" d="M50 15q1 10 10 11-9 1-10 11-1-10-10-11 9-1 10-11M226 75q1 7 7 8-6 1-7 8-1-7-7-8 6-1 7-8"/>
+ <circle cx="24" cy="81" r="3.5" fill="#aacbff"/><circle cx="204" cy="22" r="4" fill="#ffc585"/>
 </svg>

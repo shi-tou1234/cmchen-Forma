@@ -8,7 +8,8 @@ from pathlib import Path
 
 import win32com.client
 
-src = Path("build/office.msi").resolve()
+ROOT = Path(__file__).resolve().parents[1]
+src = ROOT / "build/office.msi"
 with src.open("rb") as f:
     if (
         hashlib.file_digest(f, "sha256").hexdigest()
@@ -31,8 +32,8 @@ def long_name(name):
 
 dirs = {key: (parent, long_name(name)) for key, parent, name in rows("Directory")}
 components = {key: folder for key, _, folder in rows("Component")}
-root = Path("LibreOffice").resolve()
-cab = Path("build/cab").resolve()
+root = ROOT / "LibreOffice"
+cab = ROOT / "build/cab"
 subprocess.run([sys.argv[1], "x", "-aos", str(src), "-o" + str(cab)], check=True)
 for key, component, name in rows("File"):
     parent = components[component]

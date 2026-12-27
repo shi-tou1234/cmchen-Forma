@@ -6,33 +6,38 @@ import tempfile
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QSize, QStandardPaths, Qt, QTimer
-from PySide6.QtGui import QIcon, QKeySequence, QPixmap, QShortcut
+from PySide6.QtCore import QRect, QSettings, QSize, QStandardPaths, Qt, QTimer
+from PySide6.QtGui import QIcon, QKeySequence, QPainter, QPixmap, QShortcut, QStaticText
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QBoxLayout,
     QButtonGroup,
-    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
+    QGridLayout,
     QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
     QMessageBox,
-    QProgressBar,
     QSizePolicy,
     QStackedWidget,
+    QStyle,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
+    QTableWidgetSelectionRange,
     QWidget,
 )
 
+from . import batch
 from .core import (
+    COM_APPS,
     DATA,
-    DOCS,
+    ENGINES,
     IMAGE,
     RASTER,
     TESS,
@@ -41,13 +46,19 @@ from .core import (
     label,
     local,
     office,
+    output_stem,
+    registered,
+    renderer,
     safe_name,
     size,
 )
 from .editor import Editor
+from .motion import TAP, TRAVEL, Check, Counter, Indicator, Progress, Tween, color, transition
 from .pdfview import PDFView
 from .widgets import (
+    Elided,
     Location,
+    Panes,
     Worker,
     box,
     btn,
@@ -68,8 +79,146 @@ from .widgets import (
 )
 
 
-def table(headers, stretch):
-    w = QTableWidget(0, len(headers))
+class OrderActions(QWidget):
+    """Keep keyboard focus and pointer feedback on real buttons as rows scroll."""
+
+    def __init__(self, table):
+        super().__init__(table.viewport())
+        self.table = table
+        self.index = -1
+        self.up = btn("↑", lambda: table.reorder(self.index, -1), "order")
+        self.down = btn("↓", lambda: table.reorder(self.index, 1), "order")
+        layout = box(self, True, g=2)
+        for button in (self.up, self.down):
+            button.setFixedWidth(29)
+            layout.addWidget(button)
+
+    def bind(self, index):
+        self.index = index
+        name = self.table.item(index, 0).text()
+        for button, title, arrow, available in (
+            (self.up, "上移", "↑", index > 0),
+            (self.down, "下移", "↓", index + 1 < self.table.rowCount()),
+        ):
+            button.setToolTip(title + " " + name)
+            button.setAccessibleName(button.toolTip())
+            button.setEnabled(available)
+            button.setText(arrow if available else "")
+
+    def recycle(self):
+        if self.up.hasFocus() or self.down.hasFocus():
+            self.table.setFocus()
+        self.hide()
+        for button in (self.up, self.down):
+            button.setDown(False)
+            button.hover = False
+            button.level = 0.0
+        self.index = -1
+
+
+class FileCell(QStyledItemDelegate):
+    """Draw the flat file rows without resolving a stylesheet for every cell."""
+
+    def __init__(self, table):
+        super().__init__(table)
+        self.labels = {}
+
+    def paint(self, painter, option, index):
+        r = option.rect
+        column = index.column()
+        selected = option.state & QStyle.State_Selected
+        if selected:
+            painter.fillRect(r, color("soft"))
+            if column == 0:
+                painter.fillRect(r.x(), r.y(), 3, r.height(), color("accent"))
+        elif option.state & QStyle.State_MouseOver:
+            painter.fillRect(r, color("hover"))
+        painter.fillRect(r.x(), r.bottom(), r.width(), 1, color("line"))
+        if column == 3:
+            return
+        if column == 0:
+            icon = index.data(Qt.DecorationRole)
+            if icon:
+                icon.paint(painter, r.x() + 11, r.center().y() - 10, 21, 21)
+            r = r.adjusted(40, 0, -6, 0)
+        else:
+            r = r.adjusted(8, 0, -3, 0)
+        key = index.data() or "", r.width(), option.font.key()
+        label = self.labels.get(key)
+        if label is None:
+            if len(self.labels) >= 128:
+                self.labels.pop(next(iter(self.labels)))
+            label = QStaticText(option.fontMetrics.elidedText(key[0], Qt.ElideMiddle, r.width()))
+            label.setTextFormat(Qt.PlainText)
+            self.labels[key] = label
+        painter.setPen(color("accent" if selected else "ink" if column == 0 else "sub"))
+        painter.drawStaticText(r.left(), r.top() + (r.height() - option.fontMetrics.height()) // 2, label)
+
+
+class OrderTable(QTableWidget):
+    """Recycle visible action pairs instead of creating widgets while scrolling."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        # Opaque scrolling lets Qt copy existing rows and repaint only the
+        # newly exposed strip. Always paint the background, including empty rows.
+        self.viewport().setAttribute(Qt.WA_OpaquePaintEvent)
+        self.setItemDelegate(FileCell(self))
+        self.controls = {}
+        self.pool = []
+        self.reorder = None
+        self.verticalScrollBar().valueChanged.connect(self.sync_controls)
+        self.verticalScrollBar().rangeChanged.connect(self.sync_controls)
+        self.horizontalScrollBar().valueChanged.connect(self.sync_controls)
+        self.horizontalHeader().sectionResized.connect(self.sync_controls)
+        self.horizontalHeader().geometriesChanged.connect(self.sync_controls)
+        self.verticalHeader().sectionResized.connect(self.sync_controls)
+
+    def paintEvent(self, event):
+        painter = QPainter(self.viewport())
+        painter.fillRect(event.rect(), color("paper"))
+        painter.end()
+        super().paintEvent(event)
+
+    def cellWidget(self, row, column):
+        return self.controls.get(row) if column == 3 else super().cellWidget(row, column)
+
+    def sync_controls(self, *_):
+        if not self.reorder or self.signalsBlocked():
+            return
+        viewport = self.viewport()
+        if hasattr(viewport, "_outgoing"):
+            viewport._outgoing.clear()
+        n = self.rowCount()
+        first = max(0, self.rowAt(0))
+        last = self.rowAt(viewport.height() - 1)
+        if last < 0:
+            last = min(n - 1, first + viewport.height() // self.verticalHeader().defaultSectionSize() + 1)
+        wanted = set() if self.isColumnHidden(3) else set(range(max(0, first - 2), min(n, last + 3)))
+        for i in self.controls.keys() - wanted:
+            actions = self.controls.pop(i)
+            actions.recycle()
+            self.pool.append(actions)
+        x, width = self.columnViewportPosition(3), self.columnWidth(3)
+        for i in sorted(wanted):
+            actions = self.controls.get(i)
+            if actions is None:
+                actions = self.pool.pop() if self.pool else OrderActions(self)
+                self.controls[i] = actions
+                actions.bind(i)
+                previous = self.controls.get(i - 1)
+                QWidget.setTabOrder(previous.down if previous else self, actions.up)
+                QWidget.setTabOrder(actions.up, actions.down)
+            actions.setGeometry(x, self.rowViewportPosition(i), width, self.rowHeight(i))
+            actions.show()
+
+    def update_control(self, i):
+        if i in self.controls:
+            self.controls[i].bind(i)
+
+
+def table(headers, stretch, cls=QTableWidget):
+    w = cls(0, len(headers))
     w.setHorizontalHeaderLabels(headers)
     w.setSelectionBehavior(QAbstractItemView.SelectRows)
     w.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -83,6 +232,8 @@ def table(headers, stretch):
             w.setColumnWidth(i, width)
         else:
             w.horizontalHeader().setSectionResizeMode(i, QHeaderView.Stretch)
+    w.horizontalHeader().setMinimumSectionSize(78)
+    w.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
     w.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
     return w
 
@@ -131,19 +282,21 @@ class Convert(QWidget):
         self.mode = "doc" if docs else "convert"
         self.items = []
         self.outputs = []
-        self.last_removed = None
+        self.last_edit = None
         self.intent = None
+        self.awaiting_merge = False
         self.whole_target = None
         self.title = lbl("转换文档" if docs else "文件转换", "title")
-        self.add = btn("添加文件", lambda: host.choose(self.mode), pic="plus")
-        self.summary = lbl("", "muted")
+        self.add = btn("添加文件", self.add_files, pic="plus")
+        self.summary = Counter()
         self.restore = btn("撤销移除", self.restore_files, "link", "undo")
         self.restore.hide()
-        layout = box(self, g=19)
-        layout.addWidget(row(self.title, None, self.restore, self.summary, self.add))
+        layout = box(self, g=14)
+        self.header = row(self.title, None, self.restore, self.summary, self.add)
+        layout.addWidget(self.header)
         self.empty = host.drop(
             "拖入要转换的文档" if docs else "把文件拖到这里",
-            "支持 Word、Excel、演示文稿和文本文件" if docs else "图片、PDF、办公文档都可以，一次能选多个",
+            "支持 PDF、Word、Excel、演示文稿和文本文件" if docs else "支持图片、PDF 和办公文档，可批量添加",
             self.mode,
         )
         layout.addWidget(self.empty, 5)
@@ -151,12 +304,15 @@ class Convert(QWidget):
         q = box(self.quick, g=12)
         q.addWidget(lbl("常用操作", "h2"))
         cards = QWidget()
+        self.cards = cards
+        self.marks = []
+        self.subtitles = []
         grid = box(cards, True, g=12)
         actions = (
             [
                 ("转成 PDF", "保留文档排版", "pdf", "pdf"),
-                ("转成 Word", "方便继续编辑", "doc", "docx"),
-                ("提取文字", "保存为纯文本", "text", "txt"),
+                ("转成 Word", "支持 PDF 和扫描件", "doc", "docx"),
+                ("提取文字", "保存为纯文本", "convert", "txt"),
             ]
             if docs
             else [
@@ -168,26 +324,34 @@ class Convert(QWidget):
         for i, (name, sub, key, action) in enumerate(actions):
             c, inside = panel(16, h=True, g=12, kind="quick")
             fg, bg = [("#147762", "#dbf3e8"), ("#be593c", "#ffebe1"), ("#476cae", "#e5edff")][i]
-            inside.addWidget(symbol(key, fg, bg, 42))
+            self.marks.append(symbol(key, fg, bg, 42))
+            inside.addWidget(self.marks[-1])
             details = QWidget()
-            d = box(details, g=4)
+            d = box(details, g=6)
+            d.addStretch()
             d.addWidget(lbl(name, "h2"))
-            d.addWidget(lbl(sub, "muted", True))
+            self.subtitles.append(lbl(sub, "muted", True))
+            d.addWidget(self.subtitles[-1])
+            d.addStretch()
             inside.addWidget(details, 1)
-            inside.addWidget(lbl("›", "big"))
+            arrow = lbl("")
+            arrow.setPixmap(icon("chevron", "#8c9fa5").pixmap(16, 16))
+            inside.addWidget(arrow)
             c.setMinimumHeight(92)
             c.setCursor(Qt.PointingHandCursor)
             for child in c.findChildren(QWidget):
                 child.setAttribute(Qt.WA_TransparentForMouseEvents)
-            c.mouseReleaseEvent = lambda e, a=action: self.quick_open(a)
+            c.setFocusPolicy(Qt.StrongFocus)
+            c.setAccessibleName(name)
+            c.activate = lambda a=action: self.quick_open(a)
             grid.addWidget(c, 1)
         q.addWidget(cards)
         layout.addWidget(self.quick)
-        self.work = QWidget()
-        body = box(self.work, True, g=17)
+        self.work = Panes(["文件", "格式与保存"], 650, gap=17)
         mid = QWidget()
         left = box(mid, g=12)
-        self.table = table(["文件", "内容", "大小"], [0, 112, 88])
+        self.table = table(["文件", "内容", "大小", "顺序"], [0, 96, 78, 76], OrderTable)
+        self.table.reorder = self.move
         self.table.verticalHeader().setDefaultSectionSize(57)
         self.table.itemDoubleClicked.connect(lambda item: self.inspect(item.row()))
         self.table.itemSelectionChanged.connect(self.scope_changed)
@@ -199,8 +363,8 @@ class Convert(QWidget):
         left.addWidget(self.table, 1)
         self.card, single = panel(19, g=11)
         self.cover = Cover()
-        self.file_title = lbl("", "h2")
-        self.file_title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.file_title = Elided()
+        self.file_title.setObjectName("h2")
         self.file_desc = lbl("", "muted")
         self.cover.setCursor(Qt.PointingHandCursor)
         self.cover.mouseReleaseEvent = lambda e: self.inspect(0)
@@ -209,20 +373,18 @@ class Convert(QWidget):
         single.addWidget(self.file_desc)
         left.addWidget(self.card, 1)
         self.inspectbtn = btn("预览", self.inspect)
-        self.up = btn("上移", lambda: self.move(-1))
-        self.down = btn("下移", lambda: self.move(1))
         self.removebtn = btn("移出列表", self.remove, "quiet")
-        left.addWidget(row(self.inspectbtn, None, self.up, self.down, self.removebtn))
+        left.addWidget(row(self.inspectbtn, None, self.removebtn))
         self.hint = lbl("", "alert", True)
-        left.addWidget(self.hint)
-        body.addWidget(mid, 1)
+        self.work.add(mid)
         side, r = panel(15, g=10)
         content = QWidget()
         props = box(content, g=10)
-        props.addWidget(lbl("想要什么结果？", "h2"))
+        props.addWidget(lbl("输出格式", "h2"))
         self.target = combo([])
         self.target.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.target.currentIndexChanged.connect(self.change)
+        self.target.activated.connect(self.choose_target)
         props.addWidget(self.target)
         self.msg = lbl("", "muted", True)
         props.addWidget(self.msg)
@@ -240,9 +402,11 @@ class Convert(QWidget):
         props.addWidget(self.frame)
         self.kb = spin(0, 999999, " KB")
         self.kb.setSpecialValueText("自动")
-        self.limit = row("每张不超过", self.kb)
+        self.limit = row("目标大小（KB）", self.kb)
         props.addWidget(self.limit)
-        self.compress = QCheckBox("减小 PDF 大小")
+        self.compare_btn = btn("压缩对比", lambda: batch.compare(self), "link")
+        props.addWidget(self.compare_btn)
+        self.compress = Check("减小 PDF 大小")
         self.compress.toggled.connect(self.change)
         props.addWidget(self.compress)
         props.addSpacing(3)
@@ -252,6 +416,8 @@ class Convert(QWidget):
         self.name = QLineEdit()
         self.name.setClearButtonEnabled(True)
         props.addWidget(self.name)
+        self.rename_btn = btn("批量重命名副本…", lambda: batch.rename(self), "link")
+        props.addWidget(self.rename_btn)
         more = QWidget()
         a = box(more)
         self.width = spin()
@@ -262,7 +428,7 @@ class Convert(QWidget):
             w.setSpecialValueText("自动")
         self.dims = row("宽", self.width, "高", self.height)
         a.addWidget(self.dims)
-        self.keep = QCheckBox("保持原图比例")
+        self.keep = Check("保持原图比例")
         self.keep.setChecked(True)
         a.addWidget(self.keep)
         self.quality = spin(88, 100, " %", 1)
@@ -271,9 +437,9 @@ class Convert(QWidget):
         self.dpi = spin(144, 600, " dpi", 36)
         self.res = row("清晰度", self.dpi)
         a.addWidget(self.res)
-        self.strip = QCheckBox("移除拍摄时间、位置等信息")
+        self.strip = Check("移除拍摄时间、位置等信息")
         self.strip.setChecked(True)
-        self.cut = QCheckBox("去掉与左上角相同的底色")
+        self.cut = Check("去掉与左上角相同的底色")
         a.addWidget(self.strip)
         a.addWidget(self.cut)
         self.more = more
@@ -281,13 +447,14 @@ class Convert(QWidget):
         self.reset = btn("恢复默认", self.defaults, "link")
         a.addWidget(self.reset)
         props.addStretch()
-        r.addWidget(scroll(content), 1)
+        self.options = scroll(content)
+        r.addWidget(self.options, 1)
+        r.addWidget(self.hint)
         self.review = lbl("", "muted", True)
         r.addWidget(self.review)
         self.start = btn("保存", self.submit, "primary")
         r.addWidget(self.start)
-        side.setFixedWidth(300)
-        body.addWidget(side)
+        self.work.add(side, 300)
         layout.addWidget(self.work, 1)
         for w in (self.width, self.height, self.quality, self.dpi, self.kb):
             w.valueChanged.connect(self.review_options)
@@ -298,6 +465,34 @@ class Convert(QWidget):
         self.undo_key = QShortcut(QKeySequence("Ctrl+Z"), self)
         self.undo_key.setContext(Qt.WidgetWithChildrenShortcut)
         self.undo_key.activated.connect(self.restore_files)
+        self.save_key = QShortcut(QKeySequence("Ctrl+S"), self)
+        self.save_key.setContext(Qt.WidgetWithChildrenShortcut)
+        self.save_key.activated.connect(self.start.click)
+
+    def resizeEvent(self, event):
+        small = event.size().width() < 620
+        self.summary.setVisible(not small)
+        compact = small and event.size().height() < 570
+        self.empty.art.setVisible(not compact or event.size().height() >= 500)
+        if self.empty.art.property("small") != compact:
+            self.empty.art.setProperty("small", compact)
+            self.empty.art.setPixmap(
+                self.empty.art.original.scaledToHeight(128 if compact else 256, Qt.SmoothTransformation)
+            )
+
+        self.quick.layout().setSpacing(7 if small else 12)
+        self.cards.layout().setSpacing(7 if small else 12)
+        self.table.setColumnHidden(2, event.size().width() < 480 or 650 <= event.size().width() < 730)
+        self.table.sync_controls()
+        self.cards.layout().setDirection(QBoxLayout.TopToBottom if small else QBoxLayout.LeftToRight)
+        for i, sub in enumerate(self.subtitles):
+            sub.setVisible(not small)
+            card = self.cards.layout().itemAt(i).widget()
+            self.marks[i].setFixedSize(34 if small else 42, 34 if small else 42)
+            card.setFixedHeight(50 if small else 90)
+            inset = 6 if small else 15
+            card.layout().setContentsMargins(12 if small else 16, inset, 12, inset)
+        super().resizeEvent(event)
 
     def defaults(self):
         self.password.clear()
@@ -318,16 +513,29 @@ class Convert(QWidget):
         self.review_options()
 
     def quick_open(self, action):
-        paths = self.host.files()
+        paths = self.host.files("office" if action == "pdf" else action)
         if paths:
             self.host.read_files(self, paths, action)
+
+    def add_files(self):
+        if not self.awaiting_merge:
+            return self.host.choose(self.mode)
+        mode = "pdf" if self.items[0]["kind"] == "pdf" else "image"
+        paths = self.host.files(mode)
+        if paths:
+            self.host.read_files(self, paths)
+
+    def choose_target(self, *_):
+        if self.awaiting_merge:
+            self.awaiting_merge = False
+            self.change()
 
     def open(self, paths):
         data = probe(self, paths, cover=True)
         if data:
             self.loaded(data)
 
-    def loaded(self, data, action=None):
+    def loaded(self, data, action=None, allow_duplicates=False):
         valid = []
         errors = []
         for item in data["items"]:
@@ -339,41 +547,86 @@ class Convert(QWidget):
             if errors:
                 self.host.message(errors[0], details="\n".join(errors))
             return
-        if self.docs and any(it["kind"] not in DOCS for it in valid):
-            self.host.goto(0)
-            self.host.home.loaded(data, action)
-            self.host.message("包含图片或 PDF，已一起放到文件转换页。")
+        kinds = [it["kind"] for it in valid]
+        if self.docs and any(k in IMAGE for k in kinds):
+
+            def move_to_home():
+                self.host.goto(0)
+                self.host.home.loaded(data, action)
+
+            text = (
+                "含有图片，是否添加到「文件转换」的现有列表？"
+                if self.host.home.items
+                else "含有图片，可在「文件转换」中处理。"
+            )
+            self.host.message(text, "添加到文件转换", move_to_home, timeout=0)
             return
+        duplicates = []
+        if not allow_duplicates:
+            known = {Path(it["path"]) for it in self.items}
+            unique = []
+            for it in valid:
+                key = Path(it["path"])
+                (duplicates if key in known else unique).append(it)
+                known.add(key)
+            valid = unique
+            if duplicates:
+                def include():
+                    self.loaded({"items": duplicates}, allow_duplicates=True)
+                self.host.message(f"已跳过 {len(duplicates)} 个重复文件", "仍然添加", include)
+                if not valid:
+                    return
+            kinds = [it["kind"] for it in valid]
+        selected = self.indices() if self.items else []
         if not self.items:
-            self.intent = action
+            self.work.select(0)
+            self.awaiting_merge = action == "merge" and len(valid) == 1 and kinds[0] in IMAGE + ["pdf"]
+            self.intent = "pdf" if self.awaiting_merge else action
+            self.whole_target = None
             self.defaults()
             self.folder.setText(self.host.default())
+        elif self.awaiting_merge:
+            self.intent = action = "merge"
+            self.awaiting_merge = False
         if len(valid) == 1:
             valid[0]["cover"] = data.get("previews", {}).get("cover")
-        if not self.items:
-            self.whole_target = None
         self.items.extend(valid)
-        self.last_removed = None
-        self.refresh()
-        if action and action != "compress" and action not in self.outputs:
+        self.last_edit = None
+        self.refresh(selected)
+        if action == "compress" and not all(k in IMAGE for k in kinds):
+            self.host.message("压缩图片需要选择图片。已列出这些文件可用的格式。")
+        elif action and action != "compress" and action not in self.outputs and not self.awaiting_merge:
             self.host.message("这些文件无法直接完成此操作，已列出可以保存的格式。")
         if errors:
             self.host.message(f"{len(errors)} 个文件未能打开", details="\n".join(errors))
 
-    def refresh(self, focus=None):
+    def refresh(self, selected=()):
         n = len(self.items)
+        if self.work.isHidden() == bool(n):
+            transition(self, -6 if n else 6)
+        elif n and self.card.isHidden() == (n == 1):
+            transition(self.card.parentWidget(), -4)
         self.work.setVisible(n > 0)
         self.add.setVisible(n > 0)
         self.empty.setVisible(n == 0)
         self.quick.setVisible(n == 0)
-        self.restore.setVisible(self.last_removed is not None)
+        self.restore.setVisible(self.last_edit is not None)
         self.summary.setText(
             f"{n} 个文件  ·  " + size(sum(item["bytes"] for item in self.items)) if n else ""
         )
         self.card.setVisible(n == 1)
         self.table.setVisible(n > 1)
         self.table.blockSignals(True)
-        self.table.setRowCount(0)
+        self.table.itemDelegate().labels.clear()
+        if hasattr(self.table.viewport(), "_outgoing"):
+            self.table.viewport()._outgoing.clear()
+        self.table.clearSelection()
+        self.table.setRowCount(n)
+        sortable = n > 1 and (
+            all(it["kind"] in IMAGE for it in self.items) or all(it["kind"] == "pdf" for it in self.items)
+        )
+        self.table.setColumnHidden(3, not sortable)
+        icons = {}
         for i, item in enumerate(self.items):
             p = Path(item["path"])
             k = item["kind"]
@@ -389,9 +642,7 @@ class Convert(QWidget):
             )
             if expected != k and k != "raw":
                 info = "实际为 " + k.upper()
-            fill(
-                self.table, i, [p.name, info, size(item["bytes"])], [str(p), k.upper(), size(item["bytes"])]
-            )
+            fill(self.table, i, [p.name, info, size(item["bytes"])], [str(p), k.upper(), size(item["bytes"])])
             key, color = (
                 ("image", "#259177")
                 if k in IMAGE
@@ -399,21 +650,24 @@ class Convert(QWidget):
                 if k == "pdf"
                 else ("doc", "#517aba")
             )
-            self.table.item(i, 0).setIcon(icon(key, color))
+            if key not in icons:
+                icons[key] = icon(key, color)
+            self.table.item(i, 0).setIcon(icons[key])
             if n == 1:
                 self.file_title.setText(p.name)
                 self.file_title.setToolTip(p.name)
-                self.file_desc.setText(
-                    "   ·   ".join(dict.fromkeys([k.upper(), info, size(item["bytes"])]))
-                )
+                self.file_desc.setText("   ·   ".join(dict.fromkeys([k.upper(), info, size(item["bytes"])])))
                 self.cover.show_picture(item.get("cover"))
                 if self.cover.original.isNull():
                     self.cover.setPixmap(
                         icon("lock" if item.get("locked") else key, color, 74).pixmap(74, 74)
                     )
-        if focus is not None:
-            self.table.selectRow(focus)
+        for i in selected:
+            self.table.setRangeSelected(QTableWidgetSelectionRange(i, 0, i, 3), True)
         self.table.blockSignals(False)
+        self.table.sync_controls()
+        for idx in self.table.controls:
+            self.table.update_control(idx)
         if not n:
             self.password.clear()
             self.target.clear()
@@ -432,11 +686,16 @@ class Convert(QWidget):
         active = self.current_items()
         kinds = [i["kind"] for i in active]
         previous = self.target.currentData()
-        self.outputs = choices(kinds)
+        outputs = choices(kinds, self.host.engine)
         self.target.blockSignals(True)
-        self.target.clear()
-        for t in self.outputs:
-            self.target.addItem(destination(t, kinds), t)
+        # Labels depend on the input types and whether the scope is a batch.
+        signature = (frozenset(kinds), len(kinds) > 1, tuple(outputs))
+        if signature != getattr(self, "menu_signature", None) or self.target.count() != len(outputs):
+            self.menu_signature = signature
+            self.target.clear()
+            for t in outputs:
+                self.target.addItem(destination(t, kinds), t)
+        self.outputs = outputs
         default = self.intent or (self.whole_target if len(active) == len(self.items) else None) or previous
         if self.intent == "compress" and all(k in IMAGE for k in kinds):
             default = "webp" if any(i.get("alpha") for i in active) else "jpg"
@@ -450,8 +709,8 @@ class Convert(QWidget):
                 default = "gif"
             elif kinds == ["pdf"]:
                 default = "docx"
-        if default in self.outputs:
-            self.target.setCurrentIndex(self.outputs.index(default))
+        if self.outputs:
+            self.target.setCurrentIndex(self.outputs.index(default) if default in self.outputs else 0)
         self.intent = None
         self.target.blockSignals(False)
         self.change()
@@ -465,6 +724,9 @@ class Convert(QWidget):
         n = len(active)
         subset = n < total
         t = self.target.currentData()
+        if self.awaiting_merge and t != "pdf":
+            self.awaiting_merge = False
+        self.add.setText("继续添加 PDF" if self.awaiting_merge and active[0]["kind"] == "pdf" else "添加文件")
         if not subset:
             self.whole_target = t
         kinds = {i["kind"] for i in active}
@@ -472,16 +734,15 @@ class Convert(QWidget):
         pdf = kinds == {"pdf"}
         group = t in ("merge", "join", "animate")
         editing = pdf and t in ("pdf", "merge", "split")
+        if getattr(self, "display_target", None) != t:
+            transition(self.options.viewport(), -4)
+            self.display_target = t
         self.start.setEnabled(bool(t))
         self.scope.setText(f"已选 {n} 个文件" if subset else "待处理文件")
         self.allbtn.setVisible(subset)
         self.removebtn.setVisible(bool(ids) and subset)
         self.clearbtn.setVisible(not subset)
         self.clearbtn.setText("移出文件" if total == 1 else "清空列表")
-        self.up.setVisible(total > 1 and len(ids) == 1)
-        self.down.setVisible(total > 1 and len(ids) == 1)
-        self.up.setEnabled(bool(ids) and ids[0] > 0)
-        self.down.setEnabled(bool(ids) and ids[0] < total - 1)
         self.inspectbtn.setVisible(pdf or n == 1)
         self.password.setPlaceholderText("输入打开密码" if n == 1 else "输入这些 PDF 共用的密码")
         self.inspectbtn.setText("编辑图片" if imgs else "整理 PDF 页面" if pdf else "预览文档")
@@ -501,14 +762,22 @@ class Convert(QWidget):
         self.strip.setVisible(imgs and t in ("jpg", "png", "webp", "avif", "heic", "heif", "tiff"))
         self.cut.setVisible(imgs and t in ("png", "webp", "avif", "tiff", "ico", "gif", "join"))
         self.limit.setVisible(imgs and lossy)
+        self.compare_btn.setVisible(imgs and lossy)
+        self.compare_btn.setText("压缩对比" if n == 1 else "压缩对比 · 第一张")
+        self.rename_btn.setVisible(n > 1)
         has = any(not w.isHidden() for w in (self.dims, self.qual, self.res, self.strip))
         self.toggle.setVisible(has)
         self.more.setVisible(has and self.toggle.isChecked())
-        if not t:
+        if self.awaiting_merge:
+            msg = "还需至少一个同类文件。点右上角添加，或直接拖进来。"
+        elif not t:
             msg = "请先选择同类文件，或到设置查看哪些功能可用。"
         elif group:
-            msg = f"按列表顺序把 {n} 个文件合在一起。"
-        elif t in ("split", "frames", "images") or (not imgs and t in RASTER):
+            result = {"join": "一张长图（PNG）", "animate": "一张动图（GIF）", "merge": "一份 PDF"}[t]
+            msg = f"按列表顺序合成{result}。用 ↑ ↓ 调整顺序。"
+        elif t == "images":
+            msg = "只提取文档里的图片。要保存整页，请选「每页转成 PNG 图片」。"
+        elif t in ("split", "frames") or (not imgs and t in RASTER):
             msg = "自动按顺序编号，分别保存。"
         elif t == "docx" and pdf:
             msg = "文字可以编辑，复杂排版可能变化。"
@@ -520,35 +789,38 @@ class Convert(QWidget):
             msg = f"分别保存 {n} 个文件。"
         else:
             msg = ""
+        if t in ("pdf", "png", "jpg") and kinds <= set(COM_APPS["ms"]):
+            engines = {ENGINES[renderer(k, self.host.engine)] for k in kinds if renderer(k, self.host.engine)}
+            msg = "  ·  ".join(filter(None, (msg, " / ".join(sorted(engines)))))
         self.msg.setText(msg)
         self.msg.setVisible(bool(msg))
         warnings = []
         if locked:
             warnings.append(
-                "保留原密码。需要去掉密码，可在整理页面时选择。"
-                if editing
-                else "转换后的文件不再需要密码。"
+                "保留原密码。需要去掉密码，可在整理页面时选择。" if editing else "转换后的文件不再需要密码。"
             )
         if imgs and t in ("jpg", "bmp") and any(i.get("alpha") for i in active):
             warnings.append("透明区域会变白，选 PNG 可保留透明背景。")
-        if imgs and any(i.get("animated") for i in active) and t not in ("frames", "gif"):
-            warnings.append("动图只会保留第一帧。")
+        if any(i.get("animated") and not (i["kind"] == "gif" and t in ("frames", "gif")) for i in active):
+            warnings.append("多帧图片只会保留第一帧。")
         if self.password.isHidden():
             self.password.clear()
         self.hint.setText(" ".join(warnings))
         self.hint.setVisible(bool(warnings))
-        action = (
-            "合并" if t == "merge" else "拼接" if t == "join" else "制作动图" if t == "animate" else "保存"
-        )
-        self.start.setText(
-            f"{action}选中的 {n} 个文件" if subset else f"{action}全部 {n} 个文件" if n > 1 else "保存副本"
-        )
+        action = {"merge": "合并", "join": "拼接", "animate": "制作动图"}.get(t, "保存")
+        scope = "选中" if subset else "全部"
+        if self.awaiting_merge:
+            self.start.setText("继续添加文件")
+        else:
+            self.start.setText(f"{action}（{scope} {n} 个文件）" if total > 1 else "保存副本")
         self.review_options()
 
     def review_options(self, *_):
         if not self.items:
             return
         hints = []
+        if not self.limit.isHidden() and self.kb.value():
+            hints.append(f"每张 ≤ {self.kb.value()} KB")
         if not self.dims.isHidden() and (self.width.value() or self.height.value()):
             hints.append(f"{self.width.value() or '自动'} × {self.height.value() or '自动'}")
         if not self.cut.isHidden() and self.cut.isChecked():
@@ -561,28 +833,54 @@ class Convert(QWidget):
             hints.append(f"{self.dpi.value()} dpi")
         self.review.setText("  ·  ".join(hints) if hints else "保留原文件，重名自动编号")
 
+    def checkpoint(self, operation):
+        self.last_edit = self.items.copy(), self.indices(), self.whole_target, self.target.currentData()
+        self.restore.setText("撤销" + operation)
+
     def clear(self):
-        self.last_removed = self.items.copy()
+        self.checkpoint("移除")
         self.items.clear()
         self.refresh()
 
     def restore_files(self):
-        if self.last_removed is not None:
-            self.items = self.last_removed
-            self.last_removed = None
-            self.refresh()
+        if self.last_edit is not None:
+            self.items, selected, self.whole_target, self.intent = self.last_edit
+            self.last_edit = None
+            self.refresh(selected)
+            if selected and self.table.isVisible():
+                self.table.scrollToItem(self.table.item(selected[0], 0))
 
     def remove(self):
-        self.last_removed = self.items.copy()
+        self.checkpoint("移除")
         for i in reversed(self.indices()):
             self.items.pop(i)
         self.refresh()
 
-    def move(self, d):
-        i = self.table.currentRow()
-        if i >= 0 and 0 <= i + d < len(self.items):
-            self.items.insert(i + d, self.items.pop(i))
-            self.refresh()
+    def move(self, i, d):
+        dest = i + d
+        if 0 <= dest < len(self.items):
+            self.checkpoint("排序")
+            selected = [dest if x == i else i if x == dest else x for x in self.indices()]
+            table = self.table
+            rect = QRect(0, table.rowViewportPosition(i), table.columnViewportPosition(3), table.rowHeight(i))
+            layer = transition(table.viewport(), d * rect.height(), rect, TRAVEL)
+            if layer:
+                layer.cache_region()
+            self.items.insert(dest, self.items.pop(i))
+            self.restore.show()
+            table.blockSignals(True)
+            for col in range(3):
+                first = table.takeItem(i, col)
+                table.setItem(i, col, table.takeItem(dest, col))
+                table.setItem(dest, col, first)
+            for idx in (i, dest):
+                table.update_control(idx)
+            if set(selected) != set(self.indices()):
+                table.clearSelection()
+                for idx in selected:
+                    table.setRangeSelected(QTableWidgetSelectionRange(idx, 0, idx, 3), True)
+            table.blockSignals(False)
+            table.scrollToItem(table.item(dest, 0))
 
     def inspect(self, index=None):
         active = [self.items[index]] if index is not None else self.current_items()
@@ -602,11 +900,18 @@ class Convert(QWidget):
         t = self.target.currentData()
         if not t:
             return
+        if self.awaiting_merge:
+            return self.add.click()
         if not self.password.isHidden() and not self.password.text():
+            self.work.select(1)
             self.password.setFocus()
             self.password.setPlaceholderText("请先输入打开密码")
             return
-        opts = dict(
+        opts = self.options_for_save()
+        self.submit_items(t, opts)
+
+    def options_for_save(self):
+        return dict(
             width=self.width.value() if not self.dims.isHidden() else 0,
             height=self.height.value() if not self.dims.isHidden() else 0,
             quality=self.quality.value() if not self.qual.isHidden() else 88,
@@ -621,16 +926,20 @@ class Convert(QWidget):
             ocr=[1, 0, 2][self.ocr.currentIndex()] if not self.ocr.isHidden() else 0,
             pw=self.password.text() if not self.password.isHidden() else "",
         )
+
+    def submit_items(self, t, opts):
         active = self.current_items()
         groups = [active] if t in ("merge", "animate", "join") else [[i] for i in active]
         jobs = []
         for idx, group in enumerate(groups):
-            name = self.name.text().strip()
+            name = output_stem(self.name.text(), t)
             if name and len(groups) > 1:
                 name += f"-{idx + 1:03}"
             if not name:
                 name = Path(group[0]["path"]).stem + ("-合成" if len(group) > 1 else "")
             params = opts.copy()
+            if group[0]["kind"] in COM_APPS["ms"] and t in ("pdf", "png", "jpg"):
+                params["engine"] = self.host.engine
             if not any(x.get("locked") for x in group):
                 params["pw"] = ""
             if t in ("pdf", "merge", "split") and params["pw"]:
@@ -647,25 +956,37 @@ class Tasks(QWidget):
         self.running = None
         self.worker = None
         layout = box(self, g=14)
-        self.summary = lbl("", "muted")
+        self.summary = Counter()
         self.clearbtn = btn("清除记录", self.clear, "quiet")
-        layout.addWidget(row(lbl("处理记录", "title"), None, self.summary, self.clearbtn))
-        self.empty, info = panel(20, g=10)
+        self.undo_btn = btn("恢复记录", self.restore_history, "link", "undo")
+        self.undo_key = QShortcut(QKeySequence("Ctrl+Z"), self)
+        self.undo_key.setContext(Qt.WidgetWithChildrenShortcut)
+        self.undo_key.activated.connect(self.restore_history)
+        layout.addWidget(row(lbl("处理记录", "title"), None, self.summary, self.undo_btn, self.clearbtn))
+        self.empty, info = panel(14, g=10)
         info.addStretch()
         info.addWidget(symbol("tasks", size=54), 0, Qt.AlignHCenter)
         info.addWidget(lbl("还没有处理记录", "big"), 0, Qt.AlignHCenter)
-        info.addWidget(
-            lbl("文件保存后，可以在这里预览、打开文件夹或一起打包。", "muted"), 0, Qt.AlignHCenter
-        )
+        info.addWidget(lbl("保存后可在这里预览文件、打开文件夹或打包。", "muted", True), 0, Qt.AlignHCenter)
         info.addSpacing(8)
         info.addWidget(btn("选择文件", lambda: host.choose("convert"), "primary"), 0, Qt.AlignHCenter)
         info.addStretch()
         layout.addWidget(self.empty, 1)
         self.table = table(["文件", "进度", "处理前 → 处理后", "说明"], [0, 112, 174, 0])
         self.table.itemDoubleClicked.connect(lambda _: self.show_result())
+        self.icons = {
+            state: icon(key, ink)
+            for state, key, ink in [
+                ("已完成", "done", "#259177"),
+                ("失败", "error", "#d47446"),
+                ("转换中", "convert", "#4b92ce"),
+                ("已取消", "cancel", "#839393"),
+                ("等待中", "clock", "#839393"),
+            ]
+        }
         self.table.itemSelectionChanged.connect(self.selection)
         layout.addWidget(self.table, 1)
-        self.progress = QProgressBar()
+        self.progress = Progress()
         self.progress.setTextVisible(False)
         self.progress.setFixedHeight(7)
         self.progress.valueChanged.connect(lambda _: self.host.queue_status())
@@ -673,16 +994,16 @@ class Tasks(QWidget):
         layout.addWidget(self.progress)
         self.detail = lbl("还没有任务。转换完成后可双击预览或选择多项打包。", "muted", True)
         self.detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.detail.setMaximumHeight(80)
+        self.detail.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         layout.addWidget(self.detail)
         self.cancelbtn = btn("取消", self.cancel)
         self.retrybtn = btn("重试", self.retry)
         self.previewbtn = btn("预览", self.show_result)
-        self.folderbtn = btn("所在目录", self.folder)
-        self.zipbtn = btn("打包所选为 ZIP", self.pack, "primary")
-        self.folderbtn.setText("打开文件夹")
-        self.zipbtn.setText("打包保存")
+        self.folderbtn = btn("打开文件夹", self.folder)
+        self.zipbtn = btn("打包为 ZIP", self.pack, "primary")
         self.actions = row(
-            self.cancelbtn, self.retrybtn, None, self.previewbtn, self.folderbtn, self.zipbtn
+            self.cancelbtn, self.retrybtn, None, self.previewbtn, self.folderbtn, self.zipbtn, g=5
         )
         layout.addWidget(self.actions)
         self.undo_rows = []
@@ -692,7 +1013,17 @@ class Tasks(QWidget):
         except (ValueError, TypeError):
             history = []
         for r in history:
-            self.add(r)
+            self.add(r, sync=False)
+        if history:
+            self.sync_summary()
+
+    def resizeEvent(self, event):
+        width = event.size().width()
+        self.table.setColumnHidden(3, width < 580)
+        self.table.setColumnHidden(2, width < 450)
+        self.folderbtn.setText("文件夹" if width < 500 else "打开文件夹")
+        self.selection()
+        super().resizeEvent(event)
 
     def persist(self):
         if self.host.settings.value("remember", True, type=bool):
@@ -711,16 +1042,22 @@ class Tasks(QWidget):
         self.host.message("已清除记录，文件仍在原处", "撤销", self.restore_history)
         self.table.setRowCount(0)
         for i in range(len(self.rows)):
-            self.refresh(i)
+            self.refresh(i, sync=False)
+        self.sync_summary()
         self.persist()
         self.selection()
 
     def restore_history(self):
+        if not self.undo_rows:
+            return
         self.rows = self.undo_rows + self.rows
         self.undo_rows = []
+        if self.host.notice_fn == self.restore_history:
+            self.host.close_notice()
         self.table.setRowCount(0)
         for i in range(len(self.rows)):
-            self.refresh(i)
+            self.refresh(i, sync=False)
+        self.sync_summary()
         self.persist()
 
     def selected(self):
@@ -731,19 +1068,37 @@ class Tasks(QWidget):
         good = [r for r in selected if r.get("paths")]
         self.cancelbtn.setEnabled(any(r["state"] in ("转换中", "等待中") for r in selected))
         self.retrybtn.setEnabled(any(r["state"] in ("失败", "已取消") and r.get("job") for r in selected))
-        self.previewbtn.setEnabled(len(good) == 1)
+        self.undo_btn.setVisible(bool(self.undo_rows))
+        count = sum(len(r["paths"]) for r in good)
+        self.zipbtn.setText(f"打包 {count} 项" if self.width() < 500 else f"打包 {count} 个文件为 ZIP")
+        self.previewbtn.setEnabled(len(good) == 1 and not good[0]["paths"][0].lower().endswith(".zip"))
         self.folderbtn.setEnabled(len(good) == 1)
         self.zipbtn.setEnabled(bool(good))
         for button in (self.cancelbtn, self.retrybtn, self.folderbtn, self.previewbtn, self.zipbtn):
             button.setVisible(button.isEnabled())
+        if self.table.isHidden() == bool(self.rows):
+            transition(self, -5 if self.rows else 5)
         self.table.setVisible(bool(self.rows))
         self.empty.setVisible(not self.rows)
+        self.actions.layout().setDirection(
+            QBoxLayout.TopToBottom
+            if self.width() < 460
+            and len(selected) > 1
+            and good
+            and (self.cancelbtn.isEnabled() or self.retrybtn.isEnabled())
+            else QBoxLayout.LeftToRight
+        )
         self.actions.setVisible(bool(selected))
         self.clearbtn.setVisible(any(r["state"] not in ("等待中", "转换中") for r in self.rows))
-        self.summary.setVisible(bool(self.rows))
+        self.summary.setVisible(bool(self.rows) and self.width() >= 480)
         self.detail.setVisible(bool(self.rows))
         self.progress.setVisible(any(r["state"] == "转换中" for r in self.rows))
-        if selected:
+        if len(selected) > 1:
+            self.detail.setText(
+                f"已选 {len(selected)} 项，已完成 {len(good)} 项。"
+                + (f"只打包已完成的 {count} 个文件。" if count else "")
+            )
+        elif selected:
             r = selected[0]
             paths = r.get("paths", [])
             self.detail.setText(
@@ -753,19 +1108,32 @@ class Tasks(QWidget):
             )
         else:
             self.detail.setText("双击已完成任务预览，按 Ctrl 或 Shift 多选后可打包。")
+        self.detail.setToolTip(self.detail.text())
 
-    def refresh(self, i):
+    def refresh(self, i, sync=True):
         r = self.rows[i]
+        if self.table.isVisible() and i < self.table.rowCount():
+            rect = self.table.visualItemRect(self.table.item(i, 1))
+            transition(self.table.viewport(), -3, rect)
+
         sizes = size(r["before"]) + (" → " + size(r["after"]) if r.get("after") else "")
         fill(self.table, i, [r["title"], r["state"], sizes, r["note"]])
+        if r["state"] in self.icons:
+            self.table.item(i, 1).setIcon(self.icons[r["state"]])
+        if sync:
+            self.sync_summary()
+
+    def sync_summary(self):
         active = sum(x["state"] in ("转换中", "等待中") for x in self.rows)
         self.summary.setText((f"正在处理 {active} 项  ·  " if active else "") + f"{len(self.rows)} 条记录")
-        self.host.nav[4].setText("  处理记录" + (f"  {active}" if active else ""))
+        nav = self.host.nav[4]
+        nav.setText("  处理记录" + (f"  {active}" if active else ""))
+        nav.setShortcut("Ctrl+5")
         self.selection()
 
-    def add(self, r):
+    def add(self, r, sync=True):
         self.rows.append(r)
-        self.refresh(len(self.rows) - 1)
+        self.refresh(len(self.rows) - 1, sync)
 
     def next(self):
         if self.running is not None:
@@ -853,9 +1221,7 @@ class Tasks(QWidget):
         paths = r["paths"]
         path = paths[0]
         if len(paths) > 1:
-            name, ok = QInputDialog.getItem(
-                self, "预览", "选择文件", [Path(p).name for p in paths], 0, False
-            )
+            name, ok = QInputDialog.getItem(self, "预览", "选择文件", [Path(p).name for p in paths], 0, False)
             if not ok:
                 return
             path = next(p for p in paths if Path(p).name == name)
@@ -868,9 +1234,14 @@ class Tasks(QWidget):
             open_folder(r["paths"][0])
 
     def pack(self):
-        files = [p for i in self.selected() for p in self.rows[i].get("paths", []) if Path(p).is_file()]
+        paths = [p for i in self.selected() for p in self.rows[i].get("paths", [])]
+        files = [p for p in paths if Path(p).is_file()]
         if not files:
             return warn(self, "结果文件已不存在")
+        if len(files) < len(paths) and not self.host.confirm(
+            f"{len(paths) - len(files)} 个文件已移动或不存在，只打包剩下的 {len(files)} 个文件吗？"
+        ):
+            return
         self.host.submit_dialog(
             [
                 {"path": p, "bytes": Path(p).stat().st_size, "mtime": Path(p).stat().st_mtime_ns}
@@ -891,21 +1262,25 @@ class Window(QMainWindow):
         self.setWindowIcon(QIcon(str(DATA / "forma.svg")))
         self.setAcceptDrops(True)
         self.resize(1160, 760)
-        self.setMinimumSize(940, 610)
+        self.setMinimumSize(360, 600)
         root = QWidget()
         self.setCentralWidget(root)
         root.setObjectName("page")
-        shell = box(root, True, g=0)
-        rail, menu = panel(m=13, g=7, kind="rail")
-        rail.setFixedWidth(184)
-        shell.addWidget(rail)
+        self.shell = shell = box(root, True, g=0)
+        self.rail, menu = panel(m=13, g=7, kind="rail")
+        self.rail.setFixedWidth(184)
+        shell.addWidget(self.rail)
+        self.decor = []
         logo = lbl("")
         logo.setPixmap(self.windowIcon().pixmap(35, 35))
-        menu.addSpacing(13)
-        menu.addWidget(row(logo, lbl("Forma", "brand"), None, g=11))
-        menu.addSpacing(21)
-        menu.addWidget(lbl("工具", "small"))
+        brand = row(logo, lbl("Forma", "brand"), None, g=11)
+        brand.layout().setContentsMargins(10, 0, 0, 0)
+        brand.setFixedHeight(68)
+        self.decor.extend([brand, lbl("工具", "small")])
+        for child in self.decor:
+            menu.addWidget(child)
         self.stack = QStackedWidget()
+        self.stack.setObjectName("page")
         self.stack.setContentsMargins(24, 23, 24, 23)
         self.nav = []
         self.group = QButtonGroup(self)
@@ -916,51 +1291,76 @@ class Window(QMainWindow):
             )
         ):
             if i == 4:
-                menu.addSpacing(15)
-                menu.addWidget(lbl("我的文件", "small"))
+                self.decor.append(lbl("我的文件", "small"))
+                self.decor[-1].setFixedHeight(38)
+                menu.addWidget(self.decor[-1])
             if i == 5:
-                menu.addStretch()
+                self.spacer = QWidget()
+                self.decor.append(self.spacer)
+                menu.addWidget(self.spacer, 1)
             b = btn("  " + t, lambda idx=i: self.goto(idx), "nav", key)
             b.setCheckable(True)
-            b.setIconSize(QSize(19, 19))
+            b.setIconSize(QSize(20, 20))
             b.setShortcut("Ctrl+" + str(i + 1))
-            b.setToolTip("Ctrl+" + str(i + 1))
+            b.setAccessibleName(t)
+            b.setToolTip(t + "  Ctrl+" + str(i + 1))
             self.group.addButton(b)
             menu.addWidget(b)
             self.nav.append(b)
-        menu.addSpacing(5)
         mark = lbl("")
         mark.setPixmap(icon("lock").pixmap(16, 16))
-        menu.addWidget(row(mark, lbl("文件只在本机处理", "muted"), None))
-        menu.addSpacing(5)
+        self.decor.append(row(mark, lbl("文件只在本机处理", "muted"), None))
+        self.decor[-1].layout().setContentsMargins(10, 0, 0, 0)
+        self.decor[-1].setFixedHeight(32)
+        menu.addWidget(self.decor[-1])
+        self.indicator = Indicator(self.rail)
+        self.compact = None
         stage = QWidget()
         content = box(stage, g=0)
         content.addWidget(self.stack, 1)
+        self.bar = QWidget()
+        footer = QGridLayout(self.bar)
+        footer.setContentsMargins(0, 0, 0, 0)
+        self.idle = lbl("", "muted")
+        self.idle.setAlignment(Qt.AlignCenter)
+        footer.addWidget(self.idle, 0, 0)
         self.reader = None
-        self.notice, notice = panel(8, True, g=10, kind="notice")
-        self.notice_label = lbl("", "", True)
+        self.notice, notice = panel(5, True, g=5, kind="notice")
+        self.notice_label = Elided()
+        self.notice_icon = lbl("")
+        self.notice_icon.setFixedSize(18, 18)
+        notice.addWidget(self.notice_icon)
         self.notice_action = btn("", self.activate_notice, "link")
         self.notice_fn = None
         notice.addWidget(self.notice_label, 1)
         notice.addWidget(self.notice_action)
-        notice.addWidget(btn("关闭", self.notice.hide, "quiet"))
+        self.notice_close = btn("关闭", self.close_notice, "quiet")
+        notice.addWidget(self.notice_close)
         self.dismiss = QTimer(self)
         self.dismiss.setSingleShot(True)
-        self.dismiss.timeout.connect(self.notice.hide)
+        self.dismiss.timeout.connect(self.close_notice)
         self.notice.hide()
-        self.status, status = panel(7, True, g=12, kind="notice")
+        self.status, status = panel(5, True, g=7, kind="notice")
         self.status_text = lbl("")
-        self.status_progress = QProgressBar()
+        self.status_text.setMinimumWidth(124)
+        self.status_progress = Progress()
+        self.status_progress.setMinimumWidth(32)
         self.status_progress.setFixedHeight(6)
         self.status_progress.setTextVisible(False)
         status.addWidget(self.status_text)
         status.addWidget(self.status_progress, 1)
-        status.addWidget(btn("查看进度", lambda: self.goto(4), "link"))
-        status.addWidget(btn("取消当前任务", self.stop_current, "quiet"))
+        self.view_tasks = btn("查看进度", lambda: self.goto(4), "link")
+        self.stop_task = btn("取消当前任务", self.stop_current, "quiet")
+        status.addWidget(self.view_tasks)
+        status.addWidget(self.stop_task)
         self.status.hide()
-        content.addWidget(self.status)
-        content.addWidget(self.notice)
+        footer.addWidget(self.status, 0, 0)
+        footer.addWidget(self.notice, 0, 0)
+        content.addWidget(self.bar)
         shell.addWidget(stage, 1)
+        self.engine = self.settings.value("officeEngine", "auto")
+        if self.engine not in ENGINES:
+            self.engine = "auto"
         self.home = Convert(self)
         self.editor = Editor(self)
         self.pdf = PDFView(self)
@@ -976,7 +1376,46 @@ class Window(QMainWindow):
                 ["convert", "image", "pdf", "doc", "convert", "convert"][self.stack.currentIndex()]
             )
         )
-        theme(self.dark.currentIndex() == 1)
+        theme(self, self.dark.currentIndex() == 1)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        compact = self.width() < 890
+        if self.compact != compact:
+            self.compact = compact
+            self.shell.setDirection(QBoxLayout.BottomToTop if compact else QBoxLayout.LeftToRight)
+            self.rail.setProperty("compact", compact)
+            self.rail.setFixedWidth(184)
+            self.rail.setFixedHeight(58)
+            if compact:
+                self.rail.setMinimumWidth(0)
+                self.rail.setMaximumWidth(16777215)
+            else:
+                self.rail.setMinimumHeight(0)
+                self.rail.setMaximumHeight(16777215)
+            menu = self.rail.layout()
+            menu.setDirection(QBoxLayout.LeftToRight if compact else QBoxLayout.TopToBottom)
+            m = 5 if compact else 13
+            menu.setContentsMargins(m, m, m, m)
+            menu.setSpacing(2 if compact else 7)
+            for part in self.decor:
+                part.setVisible(not compact)
+            for b in self.nav:
+                b.compact = compact
+                b.style().unpolish(b)
+                b.style().polish(b)
+                b.updateGeometry()
+            self.rail.style().unpolish(self.rail)
+            self.rail.style().polish(self.rail)
+            self.view_tasks.setText("进度" if compact else "查看进度")
+            self.stop_task.setText("取消" if compact else "取消当前任务")
+        margin = 10 if compact else 22
+        self.stack.setContentsMargins(margin, margin, margin, 4)
+        self.bar.setFixedHeight(48)
+        self.bar.layout().setContentsMargins(margin, 1, margin, 2)
+        self.shell.activate()
+        self.rail.layout().activate()
+        self.indicator.select(self.nav[self.stack.currentIndex()], False)
 
     def default(self):
         return self.settings.value(
@@ -994,11 +1433,12 @@ class Window(QMainWindow):
         r.addWidget(row("外观", None, self.dark))
         self.dir = Location(self)
         r.addWidget(row("默认保存到", self.dir, btn("更改", lambda: self.browse(self.dir), "link")))
-        hist = QCheckBox("记住最近 60 条保存记录")
-        hist.setToolTip("只记录结果路径和大小，不保存密码。关闭后会移除已保存的历史记录。")
+        hist = Check("记住最近 60 条保存记录")
+        hist.setToolTip("不保存密码。")
         hist.setChecked(self.settings.value("remember", True, type=bool))
         hist.toggled.connect(self.remember)
         r.addWidget(hist)
+        r.addWidget(lbl("关闭后，下次打开不再显示之前的记录。已保存的文件会保留。", "muted", True))
         lay.addWidget(card)
         card, r = panel(22, g=14)
         r.addWidget(lbl("本机功能", "h2"))
@@ -1007,7 +1447,6 @@ class Window(QMainWindow):
             ("图片和 PDF", True),
             ("手机照片", "heic" in RASTER),
             ("扫描件文字识别", all((TESS / (k + ".traineddata")).exists() for k in ("chi_sim", "eng"))),
-            ("办公文档转换", bool(office())),
         ]
         for name, available in features:
             r.addWidget(
@@ -1017,14 +1456,39 @@ class Window(QMainWindow):
                 missing.append(name)
         if missing:
             r.addWidget(lbl("需要以上缺少的功能时，请解压完整版并保留同级文件夹。", "muted", True))
+        if self.engine in COM_APPS and not any(registered(p) for p in COM_APPS[self.engine].values()):
+            self.engine = "auto"
+        if self.engine == "lo" and not office():
+            self.engine = "auto"
+        self.engine_choice = combo(list(ENGINES.values()), list(ENGINES).index(self.engine))
+        self.engine_choice.currentIndexChanged.connect(self.change_engine)
+        r.addWidget(lbl("文档预览与导出 PDF", "h2"))
+        r.addWidget(self.engine_choice)
+        for key, apps in COM_APPS.items():
+            names = [name for name, progid in zip(("文字", "表格", "演示"), apps.values()) if registered(progid)]
+            r.addWidget(row(ENGINES[key], None, lbl(" / ".join(names) or "未检测到", "muted")))
+            self.engine_choice.model().item(list(ENGINES).index(key)).setEnabled(bool(names))
+        self.engine_choice.model().item(1).setEnabled(bool(office()))
+        r.addWidget(row("LibreOffice", None, lbl("可用" if office() else "未检测到", "muted")))
+        r.addWidget(lbl("自动按 LibreOffice、Microsoft Office、WPS 的顺序选择。后两者会调用本机程序打开 DOCX、XLSX、PPTX 的临时副本，请仅处理可信文件。", "muted", True))
         other = QWidget()
         advanced = box(other, g=12)
+        reduced = Check("减少动态效果")
+        reduced.setToolTip("关闭后仍会遵循 Windows 的动画设置。")
+        reduced.setChecked(self.settings.value("reduceMotion", False, type=bool))
+        QApplication.instance().setProperty("reduceMotion", reduced.isChecked())
+        reduced.toggled.connect(self.set_motion)
+        advanced.addWidget(reduced)
         self.timeout = spin(self.settings.value("timeout", 300, type=int), 3600, " 秒", 10)
         self.timeout.valueChanged.connect(lambda v: self.settings.setValue("timeout", v))
         advanced.addWidget(row("单个任务最长等待", None, self.timeout))
-        advanced.addWidget(lbl("文档转换程序  " + str(office() or "未找到 LibreOffice"), "muted", True))
+        advanced.addWidget(lbl("LibreOffice  " + str(office() or "未安装"), "muted", True))
         advanced.addWidget(
-            lbl("Ctrl + O  选择文件     Ctrl + 1 至 6  切换页面     Ctrl + S  保存编辑结果", "muted", True)
+            lbl(
+                "Ctrl + O  选择文件     Ctrl + 1 至 6  切换页面     Ctrl + S  保存副本     Ctrl + Z  撤销",
+                "muted",
+                True,
+            )
         )
         fold(r, "更多设置与快捷键", other)
         lay.addWidget(card)
@@ -1032,23 +1496,40 @@ class Window(QMainWindow):
         lay.addStretch()
         return scroll(page)
 
+    def change_engine(self, index):
+        self.engine = list(ENGINES)[index]
+        self.settings.setValue("officeEngine", self.engine)
+        for page in (self.home, self.docs):
+            page.scope_changed()
+
     def remember(self, v):
         self.settings.setValue("remember", v)
         self.tasks.persist()
 
     def change_dir(self):
         if self.dir.text().strip():
+            old = self.default()
             self.settings.setValue("folder", self.dir.text())
-            self.home.folder.setText(self.dir.text())
-            self.docs.folder.setText(self.dir.text())
-            self.pdf.folder.setText(self.dir.text())
+            for page in (self.home, self.docs, self.pdf):
+                if page.folder.text() == old:
+                    page.folder.setText(self.dir.text())
+            self.message("已更改默认位置，单独指定过的保存位置保持不变。")
+
+    def set_motion(self, reduced):
+        self.settings.setValue("reduceMotion", reduced)
+        QApplication.instance().setProperty("reduceMotion", reduced)
+        if reduced:
+            for anim in self.findChildren(Tween):
+                if anim.state() != anim.State.Stopped:
+                    anim.setCurrentTime(anim.duration())
 
     def set_theme(self, i):
         self.settings.setValue("dark", i)
-        theme(i == 1)
+        transition(self.centralWidget(), duration=TRAVEL)
+        theme(self, i == 1)
 
     def browse(self, w):
-        folder = QFileDialog.getExistingDirectory(self, "选择输出目录", w.text())
+        folder = QFileDialog.getExistingDirectory(self, "选择保存位置", w.text())
         if folder:
             w.setText(folder)
             if w is self.dir:
@@ -1064,30 +1545,51 @@ class Window(QMainWindow):
         return dialog.clickedButton() == accept
 
     def goto(self, i):
+        old = self.stack.currentIndex()
+        if old != i:
+            transition(self.stack, -7 if i > old else 7, duration=TRAVEL)
         self.stack.setCurrentIndex(i)
+        if old != i and hasattr(self.stack, "_outgoing"):
+            self.stack._outgoing.cache_page()
         self.nav[i].setChecked(True)
+        self.indicator.select(self.nav[i], self.isVisible() and old != i)
+        self.idle.setText(
+            [
+                "Ctrl + O  添加文件     ·     Ctrl + S  保存副本",
+                "Ctrl + Z  撤销     ·     Ctrl + Y  重做     ·     Ctrl + S  保存",
+                "Ctrl + R  旋转     ·     Ctrl + Z  撤销     ·     Ctrl + S  保存",
+                "Ctrl + O  添加文档     ·     Ctrl + S  保存副本",
+                "按住 Ctrl 或 Shift 可选择多项",
+                "Ctrl + 1 至 6  切换页面",
+            ][i]
+        )
         if i == 2 and self.pdf.pages.count():
             self.pdf.selected()
 
     def drop(self, title, sub, mode):
         w, lay = panel(14, g=8, kind="drop")
         lay.addStretch()
-        art = lbl("")
-        art.setPixmap(QIcon(str(DATA / "files.svg")).pixmap(176, 106))
+        w.art = art = lbl("")
+        art.original = QIcon(str(DATA / "files.svg")).pixmap(QSize(222, 128), 2.0)
+        art.setPixmap(art.original)
         lay.addWidget(art, 0, Qt.AlignHCenter)
         lay.addSpacing(5)
-        lay.addWidget(lbl(title, "hero"), 0, Qt.AlignHCenter)
+        w.drop_title = lbl(title, "hero")
+        lay.addWidget(w.drop_title, 0, Qt.AlignHCenter)
         line = lbl(sub, "guide", True)
         line.setAlignment(Qt.AlignCenter)
         lay.addWidget(line)
         lay.addSpacing(13)
-        choose = btn("  选择文件  ", lambda: self.choose(mode), "primary")
-        choose.setMinimumWidth(148)
+        choose = btn(" 选择文件", lambda: self.choose(mode), "primary", "plus")
+        choose.setIconSize(QSize(19, 19))
+        choose.setMinimumWidth(158)
         lay.addWidget(choose, 0, Qt.AlignHCenter)
-        lay.addWidget(lbl("或按 Ctrl + O", "muted"), 0, Qt.AlignHCenter)
+        if mode in ("image", "pdf"):
+            lay.addWidget(lbl("Ctrl + O", "muted"), 0, Qt.AlignHCenter)
         lay.addStretch()
         w.setCursor(Qt.PointingHandCursor)
-        w.mouseReleaseEvent = lambda e: self.choose(mode) if e.button() == Qt.LeftButton else None
+        w.activate = lambda: self.choose(mode)
+        w.original_title = title
         return w
 
     def read_files(self, page, paths, action=None, replace=False, pw=""):
@@ -1107,7 +1609,12 @@ class Window(QMainWindow):
             180,
         )
         self.reader = task
-        self.message(f"正在读取 {len(files)} 个文件…", "取消", task.stop.set, timeout=0)
+        delay = QTimer(self)
+        delay.setSingleShot(True)
+        delay.timeout.connect(
+            lambda: self.message(f"正在读取 {len(files)} 个文件…", "取消", task.stop.set, timeout=0)
+        )
+        delay.start(180)
 
         def ask_password():
             password, ok = QInputDialog.getText(
@@ -1117,8 +1624,11 @@ class Window(QMainWindow):
                 self.read_files(page, paths, action, replace, password)
 
         def done():
+            delay.stop()
+            delay.deleteLater()
             self.reader = None
-            self.notice.hide()
+            if self.notice_fn == task.stop.set or self.dismiss.isActive():
+                self.close_notice()
             if task.stop.is_set():
                 self.message("已取消读取")
                 return
@@ -1160,22 +1670,51 @@ class Window(QMainWindow):
         task.finished.connect(done)
         task.start()
 
+    def state_icon(self, key):
+        dark = self.dark.currentIndex() == 1
+        ink = ("#ffb081" if dark else "#b24c22") if key == "error" else ("#8addbc" if dark else "#146553")
+        return icon(key, ink)
+
     def message(self, text, action="", fn=None, timeout=6500, details=""):
         if details:
             action = "查看原因"
             fn = lambda: warn(self, details)
-        self.notice_label.setText(text.replace("\n", " ")[:92])
+        transition(self.bar, -4)
+        self.notice_label.setText(text.replace("\n", " "))
+        error = bool(details) or text.startswith(("未完成", "请检查", "未能")) or "项未完成" in text
+        key = (
+            "error"
+            if error
+            else "clock"
+            if text.startswith("正在")
+            else "done"
+            if text.startswith("已")
+            else "tasks"
+        )
+        self.notice_icon.setPixmap(self.state_icon(key).pixmap(18, 18))
         self.notice_label.setToolTip(details or text)
+        self.notice_label.setAccessibleName(text)
         self.notice_action.setText(action)
         self.notice_action.setVisible(bool(action))
         self.notice_fn = fn
         self.notice.show()
+        self.status.setEnabled(False)
+        self.notice.raise_()
+        if hasattr(self.bar, "_outgoing"):
+            self.bar._outgoing.raise_()
         self.dismiss.stop()
         if timeout:
             self.dismiss.start(timeout)
 
-    def activate_notice(self):
+    def close_notice(self):
+        self.dismiss.stop()
+        if self.notice.isVisible():
+            transition(self.bar, 4)
         self.notice.hide()
+        self.status.setEnabled(True)
+
+    def activate_notice(self):
+        self.close_notice()
         fn, self.notice_fn = self.notice_fn, None
         if fn:
             fn()
@@ -1183,19 +1722,49 @@ class Window(QMainWindow):
     def queue_status(self):
         tasks = self.tasks
         pending = sum(r["state"] in ("等待中", "转换中") for r in tasks.rows)
+        if self.status.isHidden() == bool(pending) and self.notice.isHidden():
+            transition(self.bar, -4 if pending else 4)
         if not pending:
             self.status.hide()
             return
         self.status.show()
-        self.status_text.setText(f"正在处理 · 剩余 {pending} 项")
-        self.status_progress.setValue(max(0, tasks.progress.value()))
+        if self.notice.isVisible():
+            self.notice.raise_()
+        cancelling = tasks.worker and tasks.worker.stop.is_set()
+        self.stop_task.setEnabled(not cancelling and tasks.running is not None)
+        self.status_text.setText("正在取消…" if cancelling else f"正在处理 · 剩余 {pending} 项")
+        current = tasks.running
+        value = max(0, tasks.progress.value())
+        if current and current.get("batch") and current["state"] == "转换中":
+            batch = [r for r in tasks.rows if r.get("batch") == current["batch"]]
+            finished = sum(r["state"] not in ("等待中", "转换中") for r in batch)
+            value = (100 * finished + value) // len(batch)
+        elif not current or current["state"] != "转换中":
+            return
+        self.status_progress.setValue(value)
 
     def stop_current(self):
         if self.tasks.worker:
             self.tasks.worker.stop.set()
-            self.status_text.setText("正在取消…")
+            self.queue_status()
+
+    def recompress(self, missed):
+        width, ok = QInputDialog.getInt(
+            self, "重新压缩", f"仅处理超出目标的 {len(missed)} 张图片。\n限制最长边（像素），保留已保存的副本。",
+            1280, 1, 30000,
+        )
+        if ok:
+            jobs = []
+            for r in missed:
+                job = r["job"]
+                opts = dict(job["options"], width=0, height=0, max_edge=width)
+                jobs.append(dict(job, options=opts))
+            self.enqueue(jobs)
 
     def completed(self, record):
+        # A background save must not replace a pending import or its cancel action.
+        if self.reader or (self.notice.isVisible() and self.notice_fn and not self.dismiss.isActive()):
+            return
         if record["state"] == "已完成":
             paths = record["paths"]
             group = record.get("batch")
@@ -1215,22 +1784,51 @@ class Window(QMainWindow):
                 text = "已保存 " + (Path(paths[0]).name if len(paths) == 1 else f"{len(paths)} 个文件")
                 if "未达到" in record["note"]:
                     text += " · " + record["note"]
-            self.message(text, "打开文件夹", lambda: open_folder(paths[0]))
+            missed = [r for r in done if r.get("job", {}).get("options", {}).get("kb") and "未达到" in r["note"]]
+            if missed:
+                if len(done) > 1:
+                    text = f"已保存 {len(done)} 张，{len(done)-len(missed)} 张达标，{len(missed)} 张超出目标"
+                self.message(text, "重新压缩", lambda: self.recompress(missed), timeout=14000)
+            else:
+                self.message(text, "打开文件夹", lambda: open_folder(paths[0]))
         elif record["state"] == "失败":
             self.message("未完成 · " + record["note"][:68], "查看任务", lambda: self.goto(4), timeout=13000)
         else:
             self.message("已取消本次处理", "重新开始", lambda: self.tasks.restart(record))
 
-    def files(self):
-        return QFileDialog.getOpenFileNames(
+    def files(self, mode="convert"):
+        photos = "图片 (*.jpg *.jpeg *.png *.webp *.tif *.tiff *.heic *.heif *.avif *.bmp *.ico *.svg *.psd *.psb *.gif *.dng *.arw *.cr2 *.cr3 *.nef *.raf *.rw2 *.orf *.pef)"
+        docs = "*.doc *.docx *.odt *.rtf *.txt *.md *.markdown *.htm *.html"
+        office_docs = f"办公文档 ({docs} *.xls *.xlsx *.ods *.csv *.ppt *.pptx *.odp)"
+        filters = {
+            "image": photos,
+            "compress": photos,
+            "pdf": "PDF (*.pdf)",
+            "merge": "PDF (*.pdf)",
+            "office": office_docs,
+            "doc": office_docs.replace("办公文档 (", "文档和 PDF (*.pdf "),
+            "docx": f"文字文档和 PDF (*.pdf {docs.replace('*.docx ', '')})",
+            "txt": f"文字文档和 PDF (*.pdf {docs.replace('*.txt ', '')})",
+        }
+        preferred = filters.get(mode)
+        start = getattr(
+            self, "last_folder", QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
+        )
+        paths = QFileDialog.getOpenFileNames(
             self,
             "选择本地文件",
-            "",
-            "所有文件 (*);;图片 (*.jpg *.jpeg *.png *.webp *.tiff *.heic *.avif *.svg *.psd *.gif);;PDF (*.pdf);;Office (*.doc* *.xls* *.ppt* *.od* *.csv *.md *.txt)",
+            start,
+            f"{preferred};;所有文件 (*)"
+            if preferred
+            else f"所有文件 (*);;{photos};;PDF (*.pdf);;{office_docs}",
         )[0]
 
+        if paths:
+            self.last_folder = str(Path(paths[0]).parent)
+        return paths
+
     def choose(self, mode, replace=False):
-        paths = self.files()
+        paths = self.files(mode)
         if paths:
             self.import_paths(paths, mode, replace)
 
@@ -1249,6 +1847,10 @@ class Window(QMainWindow):
         page = self.stack.currentWidget()
         if hasattr(page, "empty"):
             w = page.empty
+            if not hasattr(w, "drop_title") or not w.isVisible():
+                return
+            transition(w, -3 if active else 3, duration=TAP)
+            w.drop_title.setText("松开即可添加文件" if active else w.original_title)
             w.setProperty("active", active)
             w.style().unpolish(w)
             w.style().polish(w)
@@ -1291,23 +1893,34 @@ class Window(QMainWindow):
         except Exception as e:
             return warn(self, e)
         pending = [r["job"] for r in self.tasks.rows if r["state"] in ("等待中", "转换中")]
-        if any(job in pending for job in jobs):
-            self.message("相同的文件正在处理，未重复添加。", "查看进度", lambda: self.goto(4))
-            return False
+        count = len(jobs)
+        if pending:
+            jobs = [job for job in jobs if job not in pending]
+            if not jobs:
+                self.message("相同的文件正在处理，未重复添加。", "查看进度", lambda: self.goto(4))
+                return False
+            if count != len(jobs):
+                self.message(f"跳过 {count - len(jobs)} 项进行中的任务，新增 {len(jobs)} 项", "查看进度", lambda: self.goto(4))
         batch = time.time_ns()
         for j in jobs:
+            title = j["name"] + "  ·  " + label(j["target"])
+            if j["target"] == "rename" and len(j["paths"]) > 1:
+                title = f"批量重命名 · {len(j['paths'])} 个副本"
             self.tasks.add(
                 dict(
                     job=j,
                     batch=batch,
                     saved=saved,
-                    title=j["name"] + "  ·  " + label(j["target"]),
+                    title=title,
                     state="等待中",
                     before=j["before"],
                     note="",
-                )
+                ),
+                sync=False,
             )
-        self.notice.hide()
+        self.tasks.sync_summary()
+        if self.dismiss.isActive() and count == len(jobs):
+            self.close_notice()
         self.tasks.table.selectRow(len(self.tasks.rows) - len(jobs))
         self.tasks.next()
         return True
@@ -1320,7 +1933,7 @@ class Window(QMainWindow):
     def save_image(self, im, src):
         dialog = QDialog(self)
         dialog.setWindowTitle("保存图片")
-        dialog.setMinimumWidth(440)
+        dialog.setMinimumWidth(min(440, self.width() - 18))
         layout = box(dialog, m=24, g=13)
         layout.addWidget(lbl("保存图片", "big"))
         name = QLineEdit(Path(src).stem + "-编辑")
@@ -1368,7 +1981,7 @@ class Window(QMainWindow):
                     ],
                     RASTER[fmt.currentIndex()],
                     dict(quality=quality.value()),
-                    name.text() or Path(src).stem + "-编辑",
+                    output_stem(name.text(), RASTER[fmt.currentIndex()]) or Path(src).stem + "-编辑",
                     folder.text(),
                 )
             ],

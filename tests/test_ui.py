@@ -1,13 +1,15 @@
 """Qt integration tests on the native Windows platform with hidden windows."""
 
 import time
+import zipfile
+from pathlib import Path
 
 import pymupdf as fitz
 import pytest
 from PIL import Image
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QInputDialog
+from PySide6.QtWidgets import QApplication, QCheckBox, QInputDialog, QPushButton
 
 import forma.ui as ui
 from forma import widgets
@@ -306,3 +308,410 @@ def test_unsaved_adjustments(win, app, tmp_path):
     assert editor.sliders[0].value() == 25 and editor.dirty()
     editor.go_back()
     assert not editor.dirty()
+
+
+def sample_pdf(tmp_path, name="报告"):
+    path = tmp_path / (name + ".pdf")
+    with fitz.open() as doc:
+        for i in range(3):
+            doc.new_page().insert_text((45, 65), f"Chapter {i + 1}")
+        doc.save(path)
+    return str(path)
+
+
+def saved_files(win, app, button):
+    before = len(win.tasks.rows)
+    QTest.mouseClick(button, Qt.LeftButton)
+    assert len(win.tasks.rows) > before
+    wait_for(app, lambda: all(r["state"] in ("已完成", "失败") for r in win.tasks.rows[before:]), 90)
+    rows = win.tasks.rows[before:]
+    assert all(r["state"] == "已完成" for r in rows), rows
+    return [Path(path) for r in rows for path in r["paths"]]
+
+
+def test_doc_quick_actions_keep_home_separate(win, app, tmp_path, monkeypatch):
+    p = tmp_path / "之前的图片.png"
+    Image.new("RGB", (100, 90), "blue").save(p)
+    win.home.open([str(p)])
+    src = sample_pdf(tmp_path)
+    win.nav[3].click()
+    docs = win.docs
+    monkeypatch.setattr(win, "files", lambda mode: [src])
+    docs.quick_open("txt")
+    wait_for(app, lambda: win.reader is None)
+    assert win.stack.currentWidget() is docs and docs.target.currentData() == "txt"
+    assert [it["path"] for it in win.home.items] == [str(p)]
+    docs.folder.setText(str(tmp_path))
+    docs.save_key.activated.emit()
+    wait_for(app, lambda: win.tasks.running is None)
+    assert "Chapter 3" in Path(win.tasks.rows[0]["paths"][0]).read_text(encoding="utf8")
+    docs.clearbtn.click()
+    docs.quick_open("docx")
+    wait_for(app, lambda: win.reader is None)
+    assert docs.target.currentData() == "docx"
+    docs.folder.setText(str(tmp_path))
+    (word,) = saved_files(win, app, docs.start)
+    from docx import Document
+
+    assert any("Chapter 2" in p.text for p in Document(word).paragraphs)
+
+
+def test_quick_merge_one_at_a_time(win, app, tmp_path, monkeypatch):
+    files = iter([sample_pdf(tmp_path, "甲"), sample_pdf(tmp_path, "乙")])
+    monkeypatch.setattr(win, "files", lambda mode: [next(files)])
+    h = win.home
+    h.quick_open("merge")
+    wait_for(app, lambda: win.reader is None)
+    assert "添加" in h.start.text() and "至少" in h.msg.text()
+    h.start.click()
+    wait_for(app, lambda: win.reader is None)
+    assert h.target.currentData() == "merge"
+    h.folder.setText(str(tmp_path))
+    (merged,) = saved_files(win, app, h.start)
+    with fitz.open(merged) as doc:
+        assert len(doc) == 6
+
+
+def test_reorder_join_animate_and_recover(win, app, tmp_path):
+    paths = []
+    for i, color in enumerate(("red", "blue", "green")):
+        path = tmp_path / f"{i}.png"
+        Image.new("RGB", (64, 40), color).save(path)
+        paths.append(str(path))
+    h = win.home
+    h.open(paths)
+    h.folder.setText(str(tmp_path))
+    h.target.setCurrentIndex(h.outputs.index("join"))
+    h.direction.setCurrentIndex(1)
+    QTest.mouseClick(h.table.cellWidget(1, 3).findChildren(QPushButton)[0], Qt.LeftButton)
+    assert h.indices() == [] and h.target.currentData() == "join"
+    (joined,) = saved_files(win, app, h.start)
+    with Image.open(joined) as im:
+        assert im.size == (192, 40) and im.getpixel((5, 5))[:3] == (0, 0, 255)
+    h.restore.click()
+    assert [it["path"] for it in h.items] == paths
+    h.target.setCurrentIndex(h.outputs.index("animate"))
+    h.duration.setValue(450)
+    h.table.selectRow(1)
+    h.removebtn.click()
+    h.restore.click()
+    assert h.indices() == [1]
+    h.allbtn.click()
+    assert h.target.currentData() == "animate"
+    (gif,) = saved_files(win, app, h.start)
+    with Image.open(gif) as im:
+        assert im.n_frames == 3 and im.info["duration"] == 450
+    h.clearbtn.click()
+    h.open([str(gif)])
+    h.target.setCurrentIndex(h.outputs.index("frames"))
+    h.folder.setText(str(tmp_path))
+    assert len(saved_files(win, app, h.start)) == 3
+
+
+def test_marked_pages_survive_browsing_and_moves(win, app, tmp_path):
+    win.dispatch([sample_pdf(tmp_path)], "pdf")
+    w = win.pdf
+    w.folder.setText(str(tmp_path))
+    w.pages.selectAll()
+    w.invert()
+    assert not w.pages.selectedItems()
+    w.pages.setCurrentRow(1)
+    assert w.selection_refs() == {(0, 1)}
+    w.toggle.click()
+    w.water.setText("DRAFT")
+    w.pages.setCurrentRow(2)
+    assert w.config()[-1] == {} and "第 2 页" in w.impact.text()
+    assert w.retarget.isVisible()
+    w.up.click()
+    assert "第 3 页" in w.impact.text()
+    w.only.click()
+    assert not w.save_btn.isEnabled()
+    w.only.click()
+    (output,) = saved_files(win, app, w.save_btn)
+    with fitz.open(output) as doc:
+        assert ["DRAFT" in p.get_text().replace(" ", "") for p in doc] == [False, False, True]
+        assert "Chapter 2" in doc[2].get_text()
+    w.pages.setCurrentRow(0)
+    assert not w.dirty()
+    w.retarget.click()
+    assert w.dirty() and "第 1 页" in w.impact.text()
+    w.delete()
+    assert not w.save_btn.isEnabled()
+    w.undo()
+    assert w.save_btn.isEnabled() and "第 1 页" in w.impact.text()
+    w.scope.click()
+    assert w.config()[-1]["water"] == "DRAFT"
+    w.water.clear()
+    assert not w.marked_pages
+
+
+def test_editor_pick_overlay_and_export(win, app, tmp_path, monkeypatch):
+    p = tmp_path / "底图.png"
+    im = Image.new("RGB", (300, 200), "white")
+    im.paste("red", (100, 60, 210, 170))
+    im.save(p)
+    win.settings.setValue("folder", str(tmp_path))
+    win.dispatch([str(p)], "image")
+    e = win.editor
+    app.processEvents()
+    e.pick_bg.click()
+    assert e.tool == "pick" and not e.cut_btn.isEnabled()
+    QTest.mouseClick(e.view.viewport(), Qt.LeftButton, pos=e.view.mapFromScene(20, 20))
+    assert e.cut_btn.isEnabled()
+    e.cut_btn.click()
+    assert e.composite().getpixel((20, 20))[3] == 0
+    e.back.click()
+    assert e.composite().getpixel((20, 20))[3] == 255
+    e.forward.click()
+    e.w.setValue(150)
+    assert "裁掉" in e.size_hint.text()
+    e.scale_btn.click()
+    assert e.composite().size == (150, 100) and not e.scale_btn.isEnabled()
+    e.list.item(0).setCheckState(Qt.Unchecked)
+    assert not e.export.isEnabled()
+    e.list.item(0).setCheckState(Qt.Checked)
+    overlay = tmp_path / "叠图.png"
+    Image.new("RGB", (20, 20), "blue").save(overlay)
+    monkeypatch.setattr(QInputDialog, "getInt", lambda *args: (10, True))
+    e.overlay([str(overlay)])
+    e.tool_buttons["move"].click()
+    e.preview_move(-35, 0)
+    preview = e.view.item.pixmap().toImage()
+    assert preview.pixelColor(40, 50).blue() == 255 and preview.pixelColor(70, 50).red() == 255
+    e.perform((75, 50), (40, 50), [])
+    e.view.zoom(1.25)
+    zoom = e.view.transform().m11()
+    e.compare.click()
+    assert e.view.transform().m11() == pytest.approx(zoom)
+    QTimer.singleShot(80, lambda: app.activeModalWidget().accept())
+    (output,) = saved_files(win, app, e.export)
+    with Image.open(output) as image:
+        assert image.size == (150, 100)
+        assert image.getpixel((40, 50))[:3] == (0, 0, 255)
+        assert image.getpixel((70, 50))[:3] == (255, 0, 0)
+    assert not e.dirty()
+
+
+def test_history_zip_undo_and_preferences(win, app, tmp_path):
+    old = win.default()
+    win.home.folder.setText(str(tmp_path / "单独保存"))
+    win.dir.setText(str(tmp_path))
+    win.change_dir()
+    assert old != win.default() and win.docs.folder.text() == str(tmp_path)
+    assert win.home.folder.text() == str(tmp_path / "单独保存")
+    paths = []
+    for i in range(2):
+        path = tmp_path / f"图片{i}.png"
+        Image.new("RGB", (45, 47), "red").save(path)
+        paths.append(str(path))
+    win.home.open(paths)
+    win.home.target.setCurrentIndex(win.home.outputs.index("webp"))
+    results = saved_files(win, app, win.home.start)
+    assert win.nav[4].shortcut().toString() == "Ctrl+5"
+    win.nav[4].click()
+    tasks = win.tasks
+    tasks.table.selectAll()
+    assert "2 个文件" in tasks.zipbtn.text()
+    (archive,) = saved_files(win, app, tasks.zipbtn)
+    with zipfile.ZipFile(archive) as z:
+        assert sorted(z.namelist()) == sorted(p.name for p in results)
+    assert tasks.previewbtn.isHidden()
+    tasks.clearbtn.click()
+    win.notice.hide()
+    assert tasks.undo_btn.isVisible()
+    tasks.undo_btn.click()
+    assert len(tasks.rows) == 3 and archive.is_file()
+    tasks.rows[0]["paths"] = [str(tmp_path / "已移动.png")]
+    tasks.table.selectAll()
+    messages = []
+    win.confirm = lambda text: messages.append(text) or False
+    tasks.zipbtn.click()
+    assert messages and len(tasks.rows) == 3
+    win.nav[5].click()
+    win.prefs.findChild(QCheckBox).click()
+    assert not win.settings.contains("history")
+    assert archive.is_file()
+
+
+def test_interrupt_and_reduce_motion(win, app, monkeypatch):
+    from forma import motion
+
+    system_enabled = motion.enabled
+    monkeypatch.setattr(motion, "enabled", lambda widget: widget.isVisible())
+    for i in [1, 4, 2, 5, 3, 0]:
+        win.goto(i)
+        QTest.qWait(19)
+        assert win.stack.currentIndex() == i
+        assert win.stack._outgoing.testAttribute(Qt.WA_TransparentForMouseEvents)
+    QTest.qWait(240)
+    assert win.stack._outgoing.isHidden() and win.stack._outgoing.image.isNull()
+    assert win.indicator.geometry() == win.nav[0].geometry()
+    win.goto(5)
+    check = win.prefs.findChild(QCheckBox)
+    check.click()
+    QTest.qWait(28)
+    check.click()
+    win.goto(0)
+    assert check.amount == float(check.isChecked())
+    win.resize(380, 680)
+    app.processEvents()
+    assert win.stack._outgoing.isHidden()
+    monkeypatch.setattr(motion, "enabled", system_enabled)
+    app.setProperty("reduceMotion", True)
+    try:
+        win.goto(5)
+        check.click()
+        assert check.amount == float(check.isChecked())
+        assert win.stack._outgoing.isHidden()
+        assert win.indicator.geometry() == win.nav[5].geometry()
+        win.status_progress.show()
+        win.status_progress.setValue(72)
+        assert win.status_progress.shown == 72
+    finally:
+        app.setProperty("reduceMotion", False)
+
+
+def test_motion_list_and_footer(win, app):
+    h = win.home
+    paths = [f"{i} - 中文.png" for i in range(500)]
+    h.loaded({"items": [{"path": p, "kind": "png", "bytes": 3000, "mtime": 0} for p in paths]})
+    app.processEvents()
+    table = h.table
+    assert len(table.controls) < 35
+    assert table.cellWidget(0, 3)
+    table.verticalScrollBar().setValue(table.verticalScrollBar().maximum())
+    app.processEvents()
+    assert table.cellWidget(499, 3) and not table.cellWidget(0, 3)
+    table.selectRow(499)
+    table.cellWidget(499, 3).findChildren(QPushButton)[0].click()
+    assert table.item(498, 0).text() == paths[-1] and h.indices() == [498]
+    h.restore_files()
+    assert h.indices() == [499] and h.items[-1]["path"] == paths[-1]
+    h.clear()
+    h.restore_files()
+    app.processEvents()
+    assert table.cellWidget(table.rowAt(0), 3)
+    size = win.stack.geometry()
+    win.message("正在读取文件…", "取消", lambda: None, timeout=0)
+    app.processEvents()
+    assert win.stack.geometry() == size
+    win.message("未完成", details="测试错误")
+    win.close_notice()
+    QTest.qWait(200)
+    assert win.stack.geometry() == size and win.notice.isHidden()
+
+
+def test_recycled_rows_and_scope(win, app):
+    h = win.home
+    items = [dict(path=f"{i}.png", kind="png", bytes=120, alpha=i == 1) for i in range(500)]
+    h.loaded(dict(items=items))
+    t = h.table
+    app.processEvents()
+    t.selectRow(0)
+    h.target.setCurrentIndex(h.outputs.index("jpg"))
+    assert h.hint.isHidden()
+    changes = []
+    h.target.model().rowsInserted.connect(lambda *_: changes.append(True))
+    t.selectRow(1)
+    assert not changes and "透明" in h.hint.text()
+    t.clearSelection()
+    assert changes and "join" in h.outputs
+    for width in (1160, 940, 360, 680, 1160):
+        win.resize(width, 650)
+        app.processEvents()
+        for pos in (0, 25, 88, 489, 499):
+            t.verticalScrollBar().setValue(pos)
+            app.processEvents()
+            for i, controls in t.controls.items():
+                assert controls.geometry() == t.visualRect(t.model().index(i, 3))
+                assert controls.down.accessibleName() == f"下移 {i}.png"
+            assert len(t.controls) + len(t.pool) < 30
+    old = t.cellWidget(499, 3)
+    QTest.mousePress(old.up, Qt.LeftButton)
+    t.verticalScrollBar().setValue(0)
+    QTest.mouseRelease(old.up, Qt.LeftButton)
+    assert h.items == items
+    assert old in t.pool or old in t.controls.values()
+    assert not old.up.isDown()
+    h.clear()
+    assert not t.controls
+
+
+def test_drag_layers_with_transparency_and_filter(win, app):
+    from forma.editor import Layer
+
+    e = win.editor
+    under = Image.new("RGBA", (48, 48), "red")
+    moving = Image.new("RGBA", (48, 48), "blue")
+    above = Image.new("RGBA", (48, 48))
+    above.putpixel((0, 0), (0, 255, 0, 255))
+    e.layers = [Layer(under, "A"), Layer(moving, "B", opacity=50), Layer(above, "C")]
+    e.index = 1
+    e.animated = False
+    e.sync()
+    for delta in (-8, 8):
+        e.preview_move(delta, 0)
+        im = e.view.item.pixmap().toImage()
+        assert im.pixelColor(0, 0).green() == 255
+        assert im.pixelColor(45 if delta < 0 else 1, 4).red() == 255
+        assert abs(im.pixelColor(24, 24).blue() - 128) <= 1
+    e.tones = (1,) + (0,) * 8
+    e.render()
+    e.preview_move(8, 0)
+    pixel = e.view.item.pixmap().toImage().pixelColor(24, 24)
+    assert pixel.red() == pixel.green() == pixel.blue()
+
+
+def test_compact_panes_and_theme(win, app, tmp_path):
+    from forma.motion import color
+
+    win.resize(360, 600)
+    win.home.loaded({"items": [{"path": "图像.png", "kind": "png", "bytes": 90}]})
+    app.processEvents()
+    assert win.home.work.compact
+    win.home.work.group.button(1).click()
+    win.home.toggle.click()
+    assert win.home.start.isVisible()
+    win.dispatch([sample_pdf(tmp_path)], "pdf")
+    app.processEvents()
+    win.pdf.work.select(2)
+    assert win.pdf.save_btn.isVisible()
+    for dark in (1, 0):
+        win.dark.setCurrentIndex(dark)
+        assert color("paper").name() == ("#20292e" if dark else "#ffffff")
+        for i in range(6):
+            win.goto(i)
+            app.processEvents()
+            assert win.width() == 360
+            assert win.stack.currentWidget().size().width() <= 360
+            assert all(win.rail.rect().contains(b.geometry()) for b in win.nav)
+    win.resize(1160, 760)
+    win.goto(2)
+    app.processEvents()
+    assert all(v.isVisible() for v, _ in win.pdf.work.views)
+
+
+def test_edge_text_and_output_names(win, app, tmp_path, monkeypatch):
+    src = tmp_path / "照片.png"
+    Image.new("RGB", (420, 300), "white").save(src)
+    win.dispatch([str(src)], "image")
+    e = win.editor
+    e.set_tool("text")
+    monkeypatch.setattr(QInputDialog, "getMultiLineText", lambda *args: ("旅行手帐", True))
+    e.perform((400, 290), (400, 290), [])
+    edge = e.layers[-1].im.getbbox()
+    e.perform((10, 10), (10, 10), [])
+    center = e.layers[-1].im.getbbox()
+    assert edge and center
+    assert edge[2] - edge[0] == center[2] - center[0]
+    assert edge[3] - edge[1] == center[3] - center[1]
+    win.goto(0)
+    h = win.home
+    h.open([str(src)])
+    h.name.setText("示例.JPG")
+    h.folder.setText(str(tmp_path))
+    h.target.setCurrentIndex(h.outputs.index("jpg"))
+    (output,) = saved_files(win, app, h.start)
+    assert output.name == "示例.jpg"
+    assert ui.output_stem("示例.初版.pdf", "merge") == "示例.初版"
+    assert ui.output_stem("v1.2", "jpg") == "v1.2"

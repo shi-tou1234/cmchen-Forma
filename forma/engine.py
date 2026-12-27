@@ -34,7 +34,7 @@ def probe(paths, opts, work, progress):
                     )
                     if not item["locked"]:
                         item["count"] = len(pdf_file)
-            if not mode and k in ("png", "jpg", "gif", "webp", "bmp", "tiff", "avif", "ico"):
+            if mode in ("", "image") and k in ("png", "jpg", "gif", "webp", "bmp", "tiff", "avif", "ico"):
                 from PIL import Image
 
                 from .core import check_pixels
@@ -73,7 +73,24 @@ def probe(paths, opts, work, progress):
                 except Exception:
                     # A thumbnail failure should not prevent an otherwise valid import.
                     pass
-            if mode in ("image", "preview") and k in IMAGE:
+            if mode == "compare" and k in IMAGE:
+                fmt = opts["format"]
+                require(fmt in ("jpg", "webp", "avif", "heic", "heif"), "此格式不支持压缩对比")
+                settings = opts["settings"]
+                output = work / ("trial." + fmt)
+                before = images.load(path, k, settings.get("width", 0))
+                sample = before.copy()
+                sample.thumbnail((1360, 960))
+                sample.save(work / "before.png", compress_level=1)
+                del sample
+                item["note"] = images.save(images.edit(before, settings), output, fmt, settings)
+                del before
+                item["after"] = output.stat().st_size
+                after = images.load(output, fmt)
+                item["dims"] = list(after.size)
+                after.thumbnail((1360, 960))
+                after.save(work / "after.png", compress_level=1)
+            elif mode in ("image", "preview") and k in IMAGE:
                 im = images.load(path, k)
                 item["meta"] = images.metadata(im)
                 item["dims"] = list(im.size)
@@ -110,22 +127,27 @@ def probe(paths, opts, work, progress):
 
                 item["text"] = read_text(path)[:30000]
             elif mode == "preview" and k in DOCS:
-                from .core import office
+                from .core import renderer
 
-                if office():
+                engine = opts.get("engine", "auto") if k in ("docx", "xlsx", "pptx") else "lo"
+                if renderer(k, engine):
                     import shutil
 
-                    from .office import run_lo
+                    from .office import render_pdf
 
                     src = work / ("input." + k)
                     shutil.copyfile(path, src)
                     with ExitStack() as stack:
-                        d = pdf.opened(stack, run_lo(src, "pdf", work))
+                        d = pdf.opened(stack, render_pdf(src, work, engine))
                         pdf.render(d[0], width=960).save(work / "image.png")
                 else:
-                    item["text"] = "预览需要 LibreOffice"
+                    item["text"] = "缺少版式预览引擎，请在设置中查看本机组件。"
             elif mode:
-                raise ValueError("所选文件不适合当前工作台")
+                if mode == "pdf":
+                    raise ValueError(f"「{path.name}」不是 PDF。请到「文件转换」先转成 PDF。")
+                if mode == "image":
+                    raise ValueError(f"「{path.name}」不是图片。请到「文件转换」选择保存格式。")
+                raise ValueError("暂时无法预览这个文件，请打开所在文件夹查看。")
             rows.append(item)
         except Exception as e:
             if mode:
@@ -152,7 +174,21 @@ def execute(job, work, progress=lambda n: None):
         return file
 
     note = ""
-    if target == "pack":
+    if target == "rename":
+        import shutil
+
+        names = o.get("names", [job["name"]])
+        require(len(paths) == len(names), "副本数量与名称不一致")
+        require(sum(p.stat().st_size for p in paths) <= MAX_OUTPUT, "单次副本总量超过 2 GiB")
+        for index, (src, stem) in enumerate(zip(paths, names, strict=True)):
+            detect(src)
+            require(src.suffix, "请先给文件添加正确的扩展名")
+            name = safe_name(safe_name(stem) + src.suffix)
+            dest = work / f"copy-{index}.tmp"
+            shutil.copyfile(src, dest)
+            outputs.append((dest, name))
+            progress(95 * (index + 1) // len(paths))
+    elif target == "pack":
         used = set()
         with zipfile.ZipFile(out("zip"), "w", compression=zipfile.ZIP_DEFLATED, compresslevel=2) as z:
             for i, p in enumerate(paths):
@@ -166,7 +202,7 @@ def execute(job, work, progress=lambda n: None):
                 progress(int(95 * (i + 1) / len(paths)))
     else:
         kinds = [detect(p) for p in paths]
-        require(target in choices(kinds), "当前引擎不支持这组格式，请检查文件和设置")
+        require(target in choices(kinds, o.get("engine", "auto")), "当前引擎不支持这组格式，请检查文件和设置")
         require(
             len(paths) == 1
             or target in ("merge", "animate", "join")

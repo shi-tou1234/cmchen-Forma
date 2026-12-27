@@ -122,6 +122,8 @@ def metadata(im):
 
 
 def edit(im, o):
+    if edge := o.get("max_edge"):
+        im.thumbnail((edge, edge), Image.Resampling.LANCZOS)
     w, h = o.get("width", 0), o.get("height", 0)
     if w or h:
         both_specified = bool(w and h)

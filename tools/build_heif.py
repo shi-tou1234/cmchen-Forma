@@ -2,6 +2,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[1]
+
 if __name__ == "__main__":
     dest = Path(sys.argv[1]).resolve()
     if (dest / "HEIF").exists():
@@ -34,7 +36,8 @@ if __name__ == "__main__":
             "pymupdf",
             "--exclude-module",
             "pytest",
-            str(Path("heif_tool.py").resolve()),
+            str(ROOT / "heif_tool.py"),
         ],
+        cwd=ROOT,
         check=True,
     )

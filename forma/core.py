@@ -6,6 +6,7 @@ import re
 import shutil
 import sys
 import zipfile
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
 import olefile
@@ -51,6 +52,7 @@ LABEL = {
     "join": "拼成一张长图",
     "animate": "制作 GIF 动图",
     "pack": "压缩包",
+    "rename": "重命名副本",
     "merge": "合成一份 PDF",
 }
 
@@ -94,6 +96,22 @@ def check_pixels(w, h):
     )
 
 
+def output_stem(name, target):
+    ext = {
+        "merge": "pdf",
+        "join": "png",
+        "animate": "gif",
+        "frames": "png",
+        "split": "pdf",
+        "pack": "zip",
+    }.get(target, target)
+    name = name.strip()
+    suffix = Path(name).suffix[1:].lower()
+    if {"jpeg": "jpg", "tif": "tiff", "htm": "html"}.get(suffix, suffix) == ext:
+        return name[: -(len(suffix) + 1)].rstrip()
+    return name
+
+
 def safe_name(name):
     name = name.strip()
     require(
@@ -125,27 +143,68 @@ def office():
             return Path(exe).resolve()
 
 
-def targets(k):
+ENGINES = {"auto": "自动选择", "lo": "LibreOffice", "ms": "Microsoft Office", "wps": "WPS Office"}
+COM_APPS = {
+    "ms": {"docx": "Word.Application", "xlsx": "Excel.Application", "pptx": "PowerPoint.Application"},
+    "wps": {"docx": "KWPS.Application", "xlsx": "KET.Application", "pptx": "KWPP.Application"},
+}
+
+
+@lru_cache
+def registered(progid):
+    if os.name != "nt":
+        return False
+    import winreg
+
+    try:
+        clsid = winreg.QueryValue(winreg.HKEY_CLASSES_ROOT, progid + r"\CLSID")
+        return bool(winreg.QueryValue(winreg.HKEY_CLASSES_ROOT, "CLSID\\" + clsid + r"\LocalServer32"))
+    except OSError:
+        return False
+
+
+def renderer(kind, engine="auto"):
+    if engine in ("auto", "lo") and office():
+        return "lo"
+    for key, apps in COM_APPS.items():
+        if engine in ("auto", key) and kind in apps and registered(apps[kind]):
+            return key
+    return None
+
+
+def targets(k, engine="auto"):
     if k in IMAGE:
         return RASTER + ["pdf"] + (["frames"] if k == "gif" else [])
     if k == "pdf":
         return PDFOUT.copy()
     if k in DOCS:
-        if not office():
-            return (
-                [x for x in ["txt", "md", "html", "docx"] if x != k]
-                if k in ["txt", "md", "html", "docx"]
-                else []
-            )
-        group = WORD if k in WORD else SHEET if k in SHEET else SLIDE + ["png", "jpg"]
-        return ["pdf"] + [x for x in group if x != k]
+        if office():
+            group = WORD if k in WORD else SHEET if k in SHEET else SLIDE + ["png", "jpg"]
+            result = ["pdf"] + [x for x in group if x != k]
+            if k in COM_APPS["ms"] and not renderer(k, engine):
+                result = [x for x in result if x not in ("pdf", "png", "jpg")]
+        else:
+            basic = ["txt", "md", "html", "docx"]
+            result = [x for x in basic if x != k] if k in basic else []
+            if k in ("xlsx", "csv"):
+                result.append("csv" if k == "xlsx" else "xlsx")
+            if renderer(k, engine):
+                result.insert(0, "pdf")
+                if k == "pptx":
+                    result.extend(["png", "jpg"])
+        if k == "pptx":
+            result.append("txt")
+        return result
     return []
 
 
-def choices(kinds):
+def choices(kinds, engine="auto"):
     if not kinds:
         return []
-    common = [x for x in targets(kinds[0]) if all(x in targets(k) for k in set(kinds))]
+    common = targets(kinds[0], engine)
+    for k in set(kinds) - {kinds[0]}:
+        allowed = targets(k, engine)
+        common = [x for x in common if x in allowed]
     if len(kinds) > 1:
         if all(k in IMAGE for k in kinds):
             common = ["merge", "join", "animate"] + common
@@ -204,9 +263,7 @@ def inspect_zip(p):
                     if rel.get("TargetMode", "").lower() == "external":
                         require(
                             rel.get("Type", "").endswith("/hyperlink")
-                            and rel.get("Target", "")
-                            .lower()
-                            .startswith(("mailto:", "https://", "http://")),
+                            and rel.get("Target", "").lower().startswith(("mailto:", "https://", "http://")),
                             "文档引用外部资源",
                         )
             if s.endswith(".xml"):

@@ -6,9 +6,10 @@ import io
 import os
 import shutil
 import subprocess
+from contextlib import suppress
 
 from . import pdf
-from .core import SLIDE, WORD, office, read_text, require
+from .core import COM_APPS, ENGINES, SLIDE, WORD, office, read_text, renderer, require
 
 PROFILE = """<?xml version="1.0" encoding="UTF-8"?>
 <oor:items xmlns:oor="http://openoffice.org/2001/registry">
@@ -78,6 +79,103 @@ def run_lo(src, target, work):
         "LibreOffice 无法转换此文件，请检查文档、格式或密码。" + res.stdout.decode(errors="replace")[-300:],
     )
     return result
+
+
+def desktop_pdf(src, kind, provider, dest):
+    """Use only a new automation instance and a local, prechecked OOXML copy."""
+    import pythoncom
+    import win32ts
+    from win32com.client import dynamic
+
+    # Presentation and WPS applications can share the interactive process.
+    shared = {"wps.exe", "et.exe", "wpp.exe"} if provider == "wps" else {"powerpnt.exe"}
+    if provider == "wps" or kind == "pptx":
+        running = {name.lower() for _, _, name, _ in win32ts.WTSEnumerateProcesses(None, 1, 0) if name}
+        require(not shared & running, f"{ENGINES[provider]} 正在运行。请关闭对应程序或改用 LibreOffice。")
+    progid = COM_APPS[provider][kind]
+    app = doc = collection = None
+    owned = False
+    try:
+        dispatch = pythoncom.CoCreateInstance(
+            progid, None, pythoncom.CLSCTX_LOCAL_SERVER, pythoncom.IID_IDispatch
+        )
+        app = dynamic.Dispatch(dispatch)
+        collection = getattr(app, {"docx": "Documents", "xlsx": "Workbooks", "pptx": "Presentations"}[kind])
+        require(collection.Count == 0, "检测到已有文档，请改用其他引擎")
+        owned = True
+        app.AutomationSecurity = 3
+        app.DisplayAlerts = 1 if kind == "pptx" else 0
+        if kind == "docx":
+            doc = collection.Open(str(src), False, True, False)
+            doc.ExportAsFixedFormat(str(dest), 17)
+        elif kind == "xlsx":
+            app.EnableEvents = False
+            doc = collection.Open(str(src), 0, True)
+            doc.ExportAsFixedFormat(0, str(dest))
+        else:
+            doc = collection.Open(str(src), -1, 0, 0)
+            doc.SaveAs(str(dest), 32)
+    except pythoncom.com_error as exc:
+        raise ValueError(
+            f"{ENGINES[provider]} 无法导出，请检查组件、激活状态或更换引擎 ({exc.hresult})"
+        ) from exc
+    finally:
+        if doc is not None:
+            with suppress(Exception):
+                doc.Close() if kind == "pptx" else doc.Close(False)
+        if owned:
+            with suppress(Exception):
+                if collection.Count == 0:
+                    app.Quit()
+    require(dest.is_file() and dest.stat().st_size, "办公组件未生成 PDF")
+    return dest
+
+
+def render_pdf(src, work, engine):
+    kind = src.suffix[1:].lower()
+    provider = renderer(kind, engine) if kind in COM_APPS["ms"] else renderer(kind, "lo")
+    require(provider, "缺少可用的文档引擎，请在设置中切换")
+    if provider == "lo":
+        return run_lo(src, "pdf", work)
+    return desktop_pdf(src, kind, provider, work / "render.pdf")
+
+
+def sheet_data(src, kind, out):
+    import openpyxl
+
+    if kind == "csv":
+        from openpyxl.cell import WriteOnlyCell
+
+        book = openpyxl.Workbook(write_only=True)
+        sheet = book.create_sheet()
+        with src.open(encoding="utf-8", newline="") as stream:
+            for i, values in enumerate(csv.reader(stream)):
+                require(i < 1048576 and len(values) <= 16384, "数据超过 Excel 行列上限")
+                row = []
+                for value in values:
+                    require(len(value) <= 32767, "单元格超过 Excel 文字上限")
+                    cell = WriteOnlyCell(sheet, value=value)
+                    cell.data_type = "s"
+                    row.append(cell)
+                sheet.append(row)
+        book.save(out("xlsx"))
+        return "已按文本导入，保留前导零"
+    book = openpyxl.load_workbook(src, read_only=True, data_only=True, keep_links=False)
+    try:
+        sheet = book.worksheets[0]
+        require((sheet.max_row or 0) * (sheet.max_column or 0) <= 5_000_000, "表格范围过大")
+        with out("csv").open("w", encoding="utf-8-sig", newline="") as stream:
+            writer = csv.writer(stream)
+            for values in sheet.values:
+                writer.writerow(
+                    [
+                        "'" + v if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@")) else v
+                        for v in values
+                    ]
+                )
+    finally:
+        book.close()
+    return "仅首张工作表，公式取缓存值，未缓存的结果为空"
 
 
 def clean_markup(p, k):
@@ -154,8 +252,7 @@ def from_word(d, target):
                 lines.append(
                     '<table border="1">'
                     + "".join(
-                        "<tr>" + "".join("<td>" + html.escape(c) + "</td>" for c in r) + "</tr>"
-                        for r in rows
+                        "<tr>" + "".join("<td>" + html.escape(c) + "</td>" for c in r) + "</tr>" for r in rows
                     )
                     + "</table>"
                 )
@@ -229,10 +326,28 @@ def convert(p, k, target, o, out, progress, work):
             d = Document(src if k == "docx" else run_lo(src, "docx", work))
         out(target).write_text(from_word(d, target), encoding="utf-8")
         return "正文和表格重排，不含嵌图、公式、页眉页脚"
+    if (k, target) in (("csv", "xlsx"), ("xlsx", "csv")) and not office():
+        return sheet_data(src, k, out)
+    if k == "pptx" and target == "txt":
+        from pptx import Presentation
+
+        with out("txt").open("w", encoding="utf-8") as text:
+            for i, slide in enumerate(Presentation(src).slides, 1):
+                print(f"第 {i} 页", file=text)
+                for shape in slide.shapes:
+                    if shape.has_text_frame:
+                        print(shape.text, file=text)
+                    elif shape.has_table:
+                        for row in shape.table.rows:
+                            print("\t".join(c.text for c in row.cells), file=text)
+        return "已提取各页文本框和表格，不含图片、组合形状及备注"
     if k in SLIDE and target in ("png", "jpg"):
-        slides = run_lo(src, "pdf", work)
+        slides = render_pdf(src, work, o.get("engine", "auto"))
         return pdf.convert([slides], ["pdf"], target, o, out, progress)
-    result = run_lo(src, target, work)
+    if target == "pdf":
+        result = render_pdf(src, work, o.get("engine", "auto") if k in COM_APPS["ms"] else "lo")
+    else:
+        result = run_lo(src, target, work)
     progress(90)
     if target == "csv":
         with (

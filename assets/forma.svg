@@ -1,1 +1,36 @@
-<svg width="128" height="128" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg"><rect x="2" y="2" width="124" height="124" rx="33" fill="#176653"/><path d="M32 31Q32 25 39 25H103L87 46H53V94L32 107Z" fill="#faffee"/><path d="M54 58H91L75 79H54Z" fill="#b5ef87"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>Forma</title>
+  <defs>
+    <linearGradient id="jade" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#10c997"/>
+      <stop offset=".42" stop-color="#00735e"/>
+      <stop offset="1" stop-color="#002f33"/>
+    </linearGradient>
+    <linearGradient id="edge" x1=".2" y1="0" x2=".8" y2="1">
+      <stop stop-color="#8bffe0" stop-opacity=".65"/>
+      <stop offset=".54" stop-color="#05997a" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#14a48d" stop-opacity=".5"/>
+    </linearGradient>
+    <linearGradient id="lime" x1="0" y1=".35" x2="1" y2=".6">
+      <stop stop-color="#76af24"/>
+      <stop offset=".18" stop-color="#b2ed40"/>
+      <stop offset="1" stop-color="#cefa57"/>
+    </linearGradient>
+    <linearGradient id="mint" gradientUnits="userSpaceOnUse" x1="73" y1="108" x2="105" y2="143">
+      <stop stop-color="#498c68"/>
+      <stop offset=".23" stop-color="#a0e3a9"/>
+      <stop offset=".62" stop-color="#c4f6c6"/>
+      <stop offset="1" stop-color="#aff2be"/>
+    </linearGradient>
+    <linearGradient id="paper" x1=".1" y1=".1" x2="1" y2=".45">
+      <stop stop-color="#fffffa"/>
+      <stop offset="1" stop-color="#f6efe0"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#jade)" stroke="url(#edge)" stroke-width="2"
+        d="M84 4h88c54 0 80 26 80 80v88c0 54-26 80-80 80H84c-54 0-80-26-80-80V84C4 30 30 4 84 4Z"/>
+  <path fill="#002a24" opacity=".24" d="M64 91l35-35h100v40H102v29h79l-21 34h-58v60H64Z"/>
+  <path fill="url(#lime)" d="M96 119h85l-21 33H96Z"/>
+  <path fill="url(#mint)" d="M61 86h37v126H61Z"/>
+  <path fill="url(#paper)" d="M61 86l34-35h101v38H98l-37 34Z"/>
+</svg>

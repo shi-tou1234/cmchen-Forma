@@ -18,11 +18,22 @@ Forma 是一个本地优先的 Windows 文件处理工作台：把图片、PDF �
 
 界面采用深色 / 浅色主题，支持 `Ctrl + O` 选择文件、`Ctrl + 1` 至 `6` 切换页面、`Ctrl + Z / Y` 撤销重做、`Ctrl + S` 保存。
 
+窗口较窄时，导航移到底部。可在「设置 → 更多设置与快捷键」中勾选「减少动态效果」。
+
+批量操作前，可以在「格式与保存」预览重命名后的全部文件名，或试压第一张图片并拖动分隔线比较画质。整理 PDF 时支持输入 `1-5,8`，也可在缩略图上方的「更多」里选择奇数页、偶数页或同一来源的页面。
+
 | 文件转换 | 编辑图片 |
 |---|---|
 | ![文件转换](docs/images/convert.png) | ![编辑图片](docs/images/editor.png) |
 
 ![整理 PDF](docs/images/pdf.png)
+
+<details>
+<summary>查看窄窗口布局</summary>
+
+![窄窗口布局](docs/images/compact.png)
+
+</details>
 
 ## 快速开始
 
@@ -31,7 +42,7 @@ Forma 是一个本地优先的 Windows 文件处理工作台：把图片、PDF �
 发行包由构建脚本在本地生成，不随源码仓库提交。解压后打开 **Forma/Forma.exe** 即可，无需注册或安装服务。
 
 - **完整版**（`Forma-Windows-x64.zip`）：内置 LibreOffice，可直接转换 Word、Excel、PowerPoint 等办公文档。
-- **精简版**（`Forma-no-Office-x64.zip`）：不内置 LibreOffice，首次转换时自动寻找本机已安装的 LibreOffice；找不到时仅保留部分基础文档转换。
+- **精简版**（`Forma-no-Office-x64.zip`）不内置 LibreOffice。可使用本机 Microsoft Office 或 WPS 的对应组件预览 DOCX、XLSX、PPTX 和导出 PDF。没有办公套件时仍能进行基础文字转换、XLSX 与 CSV 互转、PPTX 提取文字。详见[格式矩阵](docs/格式矩阵.md)。
 
 请保留整个 Forma 文件夹，不要只移动 exe，建议解压到较短的本地路径。默认保存到系统「文档」下的 Forma 文件夹，可在设置中更改。
 
@@ -65,7 +76,7 @@ python -m venv .env
 | [格式矩阵](docs/格式矩阵.md) | 各输入类型的可输出格式、引擎与限制 |
 | [设计与调研](docs/设计与调研.md) | 目标用户、竞品分析、技术选型与路线 |
 | [构建](docs/构建.md) | 环境准备、本地引擎装配、测试与便携打包 |
-| [1.1 体验与验证](docs/1.1体验与验证.md) | 1.1 改动、验证范围与已知限制 |
+| [1.1 体验与验证](docs/archive/1.1/1.1体验与验证.md) | 1.1 初版改动与验证记录（归档） |
 | [依赖与许可](docs/依赖与许可.md) | 第三方组件版本、上游链接、许可证与再分发注意事项 |
 | [1.0 测试报告](docs/archive/测试报告.md) | 初版实测范围与限制（归档） |
 
@@ -83,13 +94,16 @@ python -m venv .env
 │   ├── office.py           # 文档转换与 LibreOffice 调用
 │   ├── editor.py           # 图层编辑与历史记录
 │   ├── pdfview.py          # PDF 工作台与页面映射
+│   ├── batch.py            # 批量重命名预览与压缩画质对比
 │   ├── ui.py               # 六个页面与队列管理
+│   ├── motion.py           # 页面切换与控件动效
 │   └── widgets.py          # 主题与通用控件
 ├── heif_tool.py            # 可独立使用的 PNG <-> HEIF 命令行工具
-├── build_app.py            # 用 PyInstaller 打包主程序
-├── build_heif.py           # 打包独立 HEIF 工具
-├── unpack_office.py        # 从官方 MSI 安全解包 LibreOffice
-├── assemble.py             # 装配引擎、许可清单、源码包与发行压缩包
+├── tools/                  # 构建与发行脚本
+│   ├── build_app.py        # 生成多尺寸图标并打包主程序
+│   ├── build_heif.py       # 打包独立 HEIF 工具
+│   ├── unpack_office.py    # 从官方 MSI 解包 LibreOffice
+│   └── assemble.py         # 装配引擎、许可清单、源码包与发行压缩包
 ├── assets/                 # 自制图标与 OCR 语言数据
 ├── tests/                  # 引擎测试、界面测试与便携包检查
 ├── licenses/               # 第三方许可证文本
@@ -101,20 +115,20 @@ python -m venv .env
 ```powershell
 $env:PYTHONUTF8 = '1'
 .\.env\Scripts\python.exe -m pytest -q -s
-.\.env\Scripts\python.exe -m ruff check --select F,E9 forma tests
+.\.env\Scripts\python.exe -m ruff check --select F,E9 forma tests tools
 ```
 
-打包流程（需要先按[构建文档](docs/构建.md)准备 LibreOffice 与 HEIF 引擎）：
+在项目根目录按[构建文档](docs/构建.md)准备 LibreOffice 与 HEIF 引擎，再用新的输出目录打包。
 
 ```powershell
-.\.env\Scripts\python.exe build_heif.py build/addons
-.\.env\Scripts\python.exe build_app.py dist-1.1
-.\.env\Scripts\python.exe assemble.py engines dist-1.1
-.\.env\Scripts\python.exe tests/check_bundle.py dist-1.1/Forma/Forma.exe
-.\.env\Scripts\python.exe assemble.py archive dist-1.1
+$out = "dist-$(Get-Date -Format yyyyMMdd-HHmmss)"
+.\.env\Scripts\python.exe tools/build_app.py $out
+.\.env\Scripts\python.exe tools/assemble.py engines $out
+.\.env\Scripts\python.exe tests/check_bundle.py "$out/Forma/Forma.exe" --variant full
+.\.env\Scripts\python.exe tools/assemble.py archive $out
 ```
 
-`assemble.py archive` 会在输出目录生成 `Forma-Windows-x64.zip`、`Forma-no-Office-x64.zip`、`Forma-source.zip` 与 `SHA256SUMS.txt`。`build/`、`dist*/`、`LibreOffice/`、虚拟环境与日志均为本地构建产物，已在 `.gitignore` 中排除。
+`tools/assemble.py archive` 会在输出目录生成 `Forma-Windows-x64.zip`、`Forma-no-Office-x64.zip`、`Forma-source.zip` 与 `SHA256SUMS.txt`。`build/`、`dist*/`、`LibreOffice/`、虚拟环境与日志均为本地构建产物，已在 `.gitignore` 中排除。
 
 ## 已知限制
 
