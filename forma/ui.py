@@ -67,12 +67,13 @@ from .errors import OUTPUT_FOLDER, FormaError, error_text
 from .slideoptions import SlideOptions
 from .slidepreview import SlidePreview
 from .motion import TAP, TRAVEL, Check, Counter, Indicator, Progress, Tween, color, transition
-from .notice import NoticeDetails, report_import
+from .imports import partition, report_import
+from .notice import NoticeDetails
 from .pdfoptions import SplitOptions, bookmark_option, searchable_option
 from .pdfview import PDFView
 from .sheetoptions import SheetOptions
 from .sheetpreview import SheetPreview
-from .sources import source_checks, source_info
+from .sources import source_checks, source_info, source_key
 from .widgets import (
     Elided,
     Location,
@@ -431,6 +432,7 @@ class Convert(QWidget):
         self.msg = lbl("", "muted", True)
         props.addWidget(self.msg)
         self.password = QLineEdit()
+        self.password_scope = frozenset()
         self.password.setEchoMode(QLineEdit.Password)
         self.password.setPlaceholderText("输入这份 PDF 的打开密码")
         self.password.setClearButtonEnabled(True)
@@ -640,17 +642,13 @@ class Convert(QWidget):
             )
             self.host.message(text, "添加到文件转换", move_to_home, timeout=0)
             return
-        duplicates = []
+        if len(valid) == 1 and (cover := data.get("previews", {}).get("cover")):
+            valid[0] = dict(valid[0], cover=cover)
+        duplicates, changes = [], []
         if not allow_duplicates:
-            known = {Path(it["path"]) for it in self.items}
-            unique = []
-            for it in valid:
-                key = Path(it["path"])
-                (duplicates if key in known else unique).append(it)
-                known.add(key)
-            valid = unique
+            valid, duplicates, changes = partition(self.items, valid)
             if not valid:
-                return report_import(self, errors, duplicates)
+                return report_import(self, errors, duplicates, changes)
             kinds = [it["kind"] for it in valid]
         selected = self.indices() if self.items else []
         if not self.items:
@@ -663,8 +661,6 @@ class Convert(QWidget):
         elif self.awaiting_merge:
             self.intent = action = "merge"
             self.awaiting_merge = False
-        if len(valid) == 1:
-            valid[0]["cover"] = data.get("previews", {}).get("cover")
         self.items.extend(valid)
         self.last_edit = None
         self.refresh(selected)
@@ -672,9 +668,11 @@ class Convert(QWidget):
             self.host.message("压缩图片需要选择图片。已列出这些文件可用的格式。")
         elif action and action != "compress" and action not in self.outputs and not self.awaiting_merge:
             self.host.message("这些文件无法直接完成此操作，已列出可以保存的格式。")
-        report_import(self, errors, duplicates)
+        report_import(self, errors, duplicates, changes)
 
     def refresh(self, selected=()):
+        if self.host.notice_owner is self:
+            self.host.close_notice()
         n = len(self.items)
         if self.work.isHidden() == bool(n):
             transition(self, -6 if n else 6)
@@ -694,6 +692,8 @@ class Convert(QWidget):
         self.table.itemDelegate().labels.clear()
         if hasattr(self.table.viewport(), "_outgoing"):
             self.table.viewport()._outgoing.clear()
+        if n and n == self.table.rowCount():
+            transition(self.card if n == 1 else self.table.viewport(), -4)
         self.table.clearSelection()
         self.table.setRowCount(n)
         sortable = n > 1 and all(it["kind"] in PDF_INPUTS for it in self.items)
@@ -748,6 +748,7 @@ class Convert(QWidget):
             self.table.update_control(idx)
         if not n:
             self.slides.set_scope([], None)
+            self.password_scope = frozenset()
             self.password.clear()
             self.sample_btn.setChecked(False)
             self.sample_btn.hide()
@@ -838,7 +839,13 @@ class Convert(QWidget):
         inspect = "编辑第一页" if has_scan else "编辑图片" if imgs else "预览文档"
         self.inspectbtn.setText("整理 PDF 页面" if arrange else inspect)
         self.name.setPlaceholderText("文件名，可留空" if group or n == 1 else "统一命名，可留空")
-        locked = any(i.get("locked") for i in active)
+        # Reordering the same PDFs is safe. A different document or version
+        # must not receive the last password, including after undo.
+        protected = frozenset(source_key(i) for i in active if i.get("locked"))
+        if protected != self.password_scope:
+            self.password.clear()
+            self.password_scope = protected
+        locked = bool(protected)
         self.password.setVisible(locked)
         self.split.setVisible(t == "split")
         self.ocr.setVisible(pdf and t in ("txt", "md", "docx"))
@@ -932,8 +939,6 @@ class Convert(QWidget):
         animations = {i["kind"] for i in active if i.get("animated") and i["kind"] != "tiff"}
         if animations and not (animations == {"gif"} and t in ("frames", "gif")):
             warnings.append("多帧图片只会保留第一帧。")
-        if self.password.isHidden():
-            self.password.clear()
         self.hint.setText(" ".join(warnings))
         self.hint.setVisible(bool(warnings))
         action = {"merge": "合并", "join": "拼接", "animate": "制作动图"}.get(t, "保存")
@@ -1884,8 +1889,8 @@ class Window(QMainWindow):
         ink = ("#ffb081" if dark else "#b24c22") if key == "error" else ("#8addbc" if dark else "#146553")
         return icon(key, ink)
 
-    def message(self, text, action="", fn=None, timeout=6500, details="", *, owner=None):
-        self.notice_details.reset(details)
+    def message(self, text, action="", fn=None, timeout=6500, details="", *, owner=None, details_action=None):
+        self.notice_details.reset(details, details_action)
         transition(self.bar, -4)
         self.notice_extra.setText(action if details else "")
         self.notice_extra.setToolTip("")
