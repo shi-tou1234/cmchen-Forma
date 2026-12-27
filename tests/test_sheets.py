@@ -96,11 +96,26 @@ def test_probe_lists_only_visible_worksheet_titles_without_reading_cells(tmp_pat
     assert "内部-" not in json.dumps(info, ensure_ascii=False)
 
 
-def test_offline_default_does_not_publish_a_hidden_first_sheet(tmp_path, monkeypatch):
+@pytest.mark.parametrize("installed", [False, True])
+def test_default_does_not_publish_a_hidden_first_sheet(tmp_path, monkeypatch, installed):
     source = sample(tmp_path, hidden_first=True)
-    monkeypatch.setattr(office, "office", lambda: None)
+    monkeypatch.setattr(office, "office", lambda: "present" if installed else None)
+    monkeypatch.setattr(office, "run_lo", lambda *_: pytest.fail("hidden first sheet would be exported"))
     result = engine.execute(dict(paths=[source], target="csv", name="测试"), tmp_path)
     assert read_rows(tmp_path / result["files"][0][0])[1][0] == "001"
+
+
+def test_ordinary_visible_first_sheet_still_uses_existing_formula_renderer(tmp_path, monkeypatch):
+    src = tmp_path / "normal.xlsx"
+    book = Workbook()
+    book.active.append([1, 2, "=A1+B1"])
+    book.save(src)
+    rendered = tmp_path / "rendered.csv"
+    rendered.write_text("1,2,3\n", encoding="utf-8")
+    monkeypatch.setattr(office, "office", lambda: "present")
+    monkeypatch.setattr(office, "run_lo", lambda *_: rendered)
+    result = engine.execute(dict(paths=[src], target="csv", name="常规"), tmp_path)
+    assert read_rows(tmp_path / result["files"][0][0]) == [["1", "2", "3"]]
 
 
 def test_chart_sheet_between_tables_does_not_change_the_visible_ordinal(tmp_path):

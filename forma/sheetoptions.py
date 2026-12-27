@@ -6,6 +6,7 @@ from PySide6.QtCore import QSignalBlocker, Signal
 from PySide6.QtWidgets import QComboBox, QWidget
 
 from .core import office
+from .sheets import visible_first
 from .widgets import box, lbl
 
 
@@ -45,7 +46,7 @@ class SheetOptions(QWidget):
             self.hidden_count = sum(i.get("hidden_sheets", 0) for i in items)
             known = all(i.get("worksheets") for i in items)
             self.total = sum(len(i["worksheets"]) for i in items) if known else None
-            self.use_default = known and not self.hidden_count
+            self.use_default = all(visible_first(item) for item in items)
             if len(items) == 1 and known:
                 for i, name in enumerate(items[0]["worksheets"], 1):
                     self.picker.addItem(f"{i}  ·  {name}", i)

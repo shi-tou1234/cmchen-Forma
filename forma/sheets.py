@@ -32,7 +32,8 @@ def worksheet_info(src):
         return {}
     visible = []
     hidden = 0
-    for entry in entries:
+    skip_first = False
+    for index, entry in enumerate(entries):
         # Chart sheets also appear in workbook.xml but have no tabular data.
         rel_id = next((v for k, v in entry.items() if k.endswith("}id")), None)
         if not rel_id or rel_id not in ids:
@@ -40,10 +41,21 @@ def worksheet_info(src):
         if entry.get("state", "visible") != "visible":
             hidden += 1
         else:
+            if not visible:
+                skip_first = index > 0
             visible.append(entry.get("name", "")[:160])
             if len(visible) > MAX_PACK_FILES:
                 return {}
-    return {"worksheets": visible, "hidden_sheets": hidden}
+    info = {"worksheets": visible, "hidden_sheets": hidden}
+    if skip_first:
+        info["skip_first"] = True
+    return info
+
+
+def visible_first(info):
+    # A first-sheet-only converter can export a hidden sheet by default.
+    # If the first tab cannot be confirmed, select visible data explicitly.
+    return bool(info.get("worksheets")) and not info.get("skip_first")
 
 
 def import_csv(src, out):

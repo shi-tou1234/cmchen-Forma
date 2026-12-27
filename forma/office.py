@@ -290,8 +290,9 @@ def convert(p, k, target, o, out, progress, work):
         return "正文和表格重排，不含嵌图、公式、页眉页脚"
     if k == "csv" and target == "xlsx" and not office():
         return sheets.import_csv(src, out)
-    if k == "xlsx" and target == "csv" and ("csv_sheets" in o or not office()):
-        return sheets.export_csv(src, o.get("csv_sheets", 1), out, progress)
+    if k == "xlsx" and target == "csv":
+        if "csv_sheets" in o or not office() or not sheets.visible_first(sheets.worksheet_info(src)):
+            return sheets.export_csv(src, o.get("csv_sheets", 1), out, progress)
     if k == "pptx" and target == "txt":
         from pptx import Presentation
 
