@@ -52,3 +52,60 @@ def test_same_path_can_be_updated_in_place_or_left_unchanged(win, app, tmp_path,
     app.processEvents()
     assert page.items == [old] and page.restore.isHidden()
     assert Path(old["path"]).read_bytes() == b"code,total\n001,24\n"
+
+
+def test_changed_protected_pdf_never_reuses_the_password_in_either_direction(win, tmp_path):
+    from test_pdf_preview import sample
+    from test_pdf_retry import manual
+
+    path = sample(tmp_path, "old-access")
+    other = manual(tmp_path, ["New"], password="new-access")
+    page = win.home
+    page.loaded(read(path))
+    page.target.setCurrentIndex(page.outputs.index("pdf"))
+    page.password.setText("old-access")
+    replace_preserving_time(path, other.read_bytes())
+    page.loaded(read(path))
+    assert page.options_for_save()["pw"] == "old-access"
+    win.notice_extra.click()
+    assert page.password.isVisible() and not page.options_for_save()["pw"]
+    page.password.setText("new-access")
+    page.restore.click()
+    assert page.password.isVisible() and not page.options_for_save()["pw"]
+    assert not win.settings.value("history")
+
+
+def test_updating_an_unselected_image_keeps_the_active_pdf_password_and_choices(win):
+    page = win.home
+    locked = dict(path="受保护.pdf", kind="pdf", bytes=40, mtime=1, locked=True)
+    image = dict(path="其他.png", kind="png", bytes=40, mtime=1)
+    page.loaded({"items": [locked, image]})
+    page.table.selectRow(0)
+    page.target.setCurrentIndex(page.outputs.index("pdf"))
+    page.password.setText("retained")
+    page.bookmarks.click()
+    page.loaded({"items": [dict(image, bytes=45)]})
+    win.notice_extra.click()
+    assert page.indices() == [0] and page.items[1]["bytes"] == 45
+    assert page.bookmarks.isChecked() and page.options_for_save()["pw"] == "retained"
+    page.restore.click()
+    assert page.items[1]["bytes"] == 40 and page.options_for_save()["pw"] == "retained"
+
+
+def test_password_belongs_to_the_protected_sources_not_to_a_filename_or_output_format(win):
+    page = win.home
+    first = dict(path="甲.pdf", kind="pdf", bytes=40, mtime=1, locked=True)
+    second = dict(first, path="乙.pdf")
+    page.loaded({"items": [first, second]})
+    page.table.selectRow(0)
+    page.password.setText("first-only")
+    page.target.setCurrentIndex(page.outputs.index("pdf"))
+    assert page.options_for_save()["pw"] == "first-only"
+    page.table.selectRow(1)
+    assert not page.options_for_save()["pw"]
+    page.table.clearSelection()
+    page.password.setText("in-common")
+    page.move(0, 1)
+    assert page.options_for_save()["pw"] == "in-common"
+    page.table.selectRow(0)
+    assert not page.options_for_save()["pw"]

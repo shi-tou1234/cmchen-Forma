@@ -73,7 +73,7 @@ from .pdfoptions import SplitOptions, bookmark_option, searchable_option
 from .pdfview import PDFView
 from .sheetoptions import SheetOptions
 from .sheetpreview import SheetPreview
-from .sources import source_checks, source_info
+from .sources import source_checks, source_info, source_key
 from .widgets import (
     Elided,
     Location,
@@ -432,6 +432,7 @@ class Convert(QWidget):
         self.msg = lbl("", "muted", True)
         props.addWidget(self.msg)
         self.password = QLineEdit()
+        self.password_scope = frozenset()
         self.password.setEchoMode(QLineEdit.Password)
         self.password.setPlaceholderText("输入这份 PDF 的打开密码")
         self.password.setClearButtonEnabled(True)
@@ -745,6 +746,7 @@ class Convert(QWidget):
             self.table.update_control(idx)
         if not n:
             self.slides.set_scope([], None)
+            self.password_scope = frozenset()
             self.password.clear()
             self.sample_btn.setChecked(False)
             self.sample_btn.hide()
@@ -835,7 +837,13 @@ class Convert(QWidget):
         inspect = "编辑第一页" if has_scan else "编辑图片" if imgs else "预览文档"
         self.inspectbtn.setText("整理 PDF 页面" if arrange else inspect)
         self.name.setPlaceholderText("文件名，可留空" if group or n == 1 else "统一命名，可留空")
-        locked = any(i.get("locked") for i in active)
+        # Reordering the same PDFs is safe. A different document or version
+        # must not receive the last password, including after undo.
+        protected = frozenset(source_key(i) for i in active if i.get("locked"))
+        if protected != self.password_scope:
+            self.password.clear()
+            self.password_scope = protected
+        locked = bool(protected)
         self.password.setVisible(locked)
         self.split.setVisible(t == "split")
         self.ocr.setVisible(pdf and t in ("txt", "md", "docx"))
@@ -929,8 +937,6 @@ class Convert(QWidget):
         animations = {i["kind"] for i in active if i.get("animated") and i["kind"] != "tiff"}
         if animations and not (animations == {"gif"} and t in ("frames", "gif")):
             warnings.append("多帧图片只会保留第一帧。")
-        if self.password.isHidden():
-            self.password.clear()
         self.hint.setText(" ".join(warnings))
         self.hint.setVisible(bool(warnings))
         action = {"merge": "合并", "join": "拼接", "animate": "制作动图"}.get(t, "保存")
