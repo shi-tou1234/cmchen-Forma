@@ -88,11 +88,15 @@ def test_build_version_is_a_portable_exe_resource(tmp_path):
 def test_missing_or_stale_exe_metadata_blocks_packaging(tmp_path, monkeypatch, stale):
     import check_bundle
 
+    monkeypatch.chdir(tmp_path)
+    exe = tmp_path / "相对路径" / "Forma.exe"
+
     def details(path, key):
+        assert path == str(exe)
         if key.endswith("Translation"):
             return ((2052, 1200),) if stale else ()
         return "Forma" if key.endswith("ProductName") else "old"
 
     monkeypatch.setattr(check_bundle.win32api, "GetFileVersionInfo", details)
     with pytest.raises(SystemExit, match="version"):
-        check_bundle.check_version(tmp_path / "Forma.exe")
+        check_bundle.check_version(exe.relative_to(tmp_path))

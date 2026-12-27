@@ -117,7 +117,8 @@ def check_version(exe):
     from forma import __version__
 
     expected = {"ProductName": "Forma", "ProductVersion": __version__, "FileVersion": __version__}
-    path = str(exe)
+    # Windows can fail to locate a relative path even when the EXE exists.
+    path = str(Path(exe).resolve())
     try:
         translations = win32api.GetFileVersionInfo(path, r"\VarFileInfo\Translation")
         if not translations:
