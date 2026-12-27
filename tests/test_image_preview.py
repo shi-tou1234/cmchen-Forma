@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QInputDialog
 
+from forma.core import MAX_PAGES
 from forma.jobs import run
 from test_pdf_preview import inspect_preview
 from test_tiff import scans
@@ -76,6 +77,66 @@ def test_history_previews_numbered_pngs_in_order_and_skips_a_moved_file(win, app
         dialog.files.setCurrentIndex(0)
         wait_for(app, dialog.sheet.isVisible)
         assert dialog.position.value() == 1 and dialog.sheet.page.height() == 80
+
+    inspect_preview(win, paths[0], inspect, from_history=True)
+
+
+def test_series_can_jump_from_a_missing_first_file_to_the_last_image(win, app, tmp_path, monkeypatch):
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *args: ("", False))
+    win.resize(360, 600)
+    paths = [str(tmp_path / f"表单-{n:04}.png") for n in range(1, MAX_PAGES + 1)]
+    Image.new("RGB", (96, 72), "teal").save(paths[-1])
+    win.goto(4)
+    win.tasks.add(dict(title="导出的图片", state="已完成", before=2000, note="", paths=paths))
+    win.tasks.table.selectRow(0)
+
+    def inspect(dialog):
+        wait_for(app, lambda: "已移动或不存在" in dialog.status.text())
+        assert dialog.position.maximum() == MAX_PAGES and not dialog.sheet.isVisible()
+        assert dialog.width() <= 360 and dialog.height() <= 600
+        QTest.keyClick(dialog, Qt.Key_G, Qt.ControlModifier)
+        assert dialog.position.hasFocus()
+        QTest.keyClicks(dialog.position, str(MAX_PAGES))
+        QTest.keyClick(dialog.position, Qt.Key_Return)
+        wait_for(app, dialog.sheet.isVisible)
+        assert dialog.files.currentIndex() == MAX_PAGES - 1 and not dialog.next.isEnabled()
+        assert dialog.sheet.page.toImage().pixelColor(10, 10).name() == "#008080"
+        assert list(dialog.mtimes) == [paths[-1]]
+        assert dialog.width() <= 360
+        QTest.keyClick(dialog, Qt.Key_PageUp)
+        assert dialog.position.value() == MAX_PAGES - 1
+        dialog.reject()
+        assert not dialog.delay.isActive() and dialog.worker is None
+
+    inspect_preview(win, paths[0], inspect, from_history=True)
+
+
+def test_preview_tracks_the_latest_picture_and_rejects_a_changed_result(win, app, tmp_path, monkeypatch):
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *args: ("", False))
+    paths = []
+    for index, color in enumerate(("red", "green", "blue")):
+        path = tmp_path / f"原图-{index}.png"
+        Image.new("RGB", (140, 200), color).save(path)
+        paths.append(str(path))
+    win.goto(4)
+    win.tasks.add(dict(title="预览", state="已完成", before=400, note="", paths=paths))
+    win.tasks.table.selectRow(0)
+
+    def inspect(dialog):
+        wait_for(app, dialog.sheet.isVisible)
+        dialog.next.click()
+        wait_for(app, lambda: dialog.worker is not None)
+        dialog.next.click()
+        wait_for(app, dialog.sheet.isVisible)
+        assert dialog.sheet.page.toImage().pixelColor(10, 10).name() == "#0000ff"
+        Image.new("RGB", (140, 200), "gold").save(paths[0])
+        dialog.files.setCurrentIndex(0)
+        wait_for(app, lambda: "已变更" in dialog.status.text())
+        assert not dialog.sheet.isVisible()
+        dialog.next.click()
+        wait_for(app, lambda: dialog.worker is not None)
+        dialog.reject()
+        assert not dialog.delay.isActive() and dialog.worker is None
 
     inspect_preview(win, paths[0], inspect, from_history=True)
 
