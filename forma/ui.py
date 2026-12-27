@@ -1359,6 +1359,7 @@ class Window(QMainWindow):
         notice.addWidget(self.notice_icon)
         self.notice_action = btn("", self.activate_notice, "link")
         self.notice_fn = None
+        self.notice_owner = None
         notice.addWidget(self.notice_label, 1)
         notice.addWidget(self.notice_action)
         self.notice_close = btn("关闭", self.close_notice, "quiet")
@@ -1705,7 +1706,7 @@ class Window(QMainWindow):
         ink = ("#ffb081" if dark else "#b24c22") if key == "error" else ("#8addbc" if dark else "#146553")
         return icon(key, ink)
 
-    def message(self, text, action="", fn=None, timeout=6500, details=""):
+    def message(self, text, action="", fn=None, timeout=6500, details="", *, owner=None):
         if details:
             action = "查看原因"
             fn = lambda: warn(self, details)
@@ -1727,6 +1728,7 @@ class Window(QMainWindow):
         self.notice_action.setText(action)
         self.notice_action.setVisible(bool(action))
         self.notice_fn = fn
+        self.notice_owner = owner
         self.notice.show()
         self.status.setEnabled(False)
         self.notice.raise_()
@@ -1738,6 +1740,7 @@ class Window(QMainWindow):
 
     def close_notice(self):
         self.dismiss.stop()
+        self.notice_owner = None
         if self.notice.isVisible():
             transition(self.bar, 4)
         self.notice.hide()

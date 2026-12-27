@@ -162,6 +162,40 @@ def test_three_digit_page_numbers_fit_and_stay_in_view_after_resize(win, app, tm
     assert pages.currentRow() == 100
 
 
+def test_compact_selection_count_and_action_follow_the_live_selection(win, app, tmp_path):
+    win.resize(360, 600)
+    win.set_motion(True)
+    src = document(tmp_path, "选页", ["A", "B", "C", "D"])
+    win.dispatch([str(src)], "pdf")
+    view = win.pdf
+    view.work.select(0)
+    view.page_range.setText("1-4")
+    QTest.keyClick(view.page_range, Qt.Key_Return)
+    app.processEvents()
+    assert win.notice.isVisible() and "已选 4 页" in win.notice_label.text()
+    view.pages.setCurrentRow(2)
+    assert not win.notice.isVisible()
+    assert view.count.isVisible() and "已选 1 页" in view.count.text()
+    assert view.count.width() >= view.count.sizeHint().width()
+    view.choose_rows([0, 2])
+    win.notice_action.click()
+    assert view.only.isChecked() and "选中的 2 页" in view.save_btn.text()
+    view.choose_rows([0, 1])
+    view.pages.clearSelection()
+    assert not win.notice.isVisible()
+    assert "已选 0 页" in view.count.text() and not view.save_btn.isEnabled()
+    assert "左侧" not in view.impact.text()
+    view.choose_rows([0, 1])
+    win.message("另一个任务已完成")
+    view.pages.setCurrentRow(3)
+    assert win.notice.isVisible() and win.notice_label.text() == "另一个任务已完成"
+    actions = []
+    win.message("正在读取", "取消", lambda: actions.append(True), timeout=0)
+    view.choose_rows([0, 1])
+    win.notice_action.click()
+    assert actions == [True]
+
+
 def test_move_blocks_keeps_focus_selection_and_marks(win, app, tmp_path):
     src = document(tmp_path, "排序", ["A", "B", "C", "D", "E", "F"])
     win.dispatch([str(src)], "pdf")

@@ -16,6 +16,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QBoxLayout,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -159,17 +160,11 @@ class PDFView(QWidget):
         self.preview_error = None
         lay = box(self)
         self.count = Counter()
+        self.count.hide()
+        self.heading = row(lbl("整理 PDF", "title"), None, self.count, g=2)
         self.clearbtn = btn("换一份", lambda: host.choose("pdf", True))
         self.addbtn = btn("添加文件", lambda: host.choose("pdf"), pic="plus")
-        lay.addWidget(
-            row(
-                lbl("整理 PDF", "title"),
-                None,
-                self.count,
-                self.clearbtn,
-                self.addbtn,
-            )
-        )
+        lay.addWidget(row(self.heading, self.clearbtn, self.addbtn))
         self.empty = host.drop("打开 PDF 或图片", "拖动缩略图排序，选页后可旋转、删除或单独提取。", "pdf")
         lay.addWidget(self.empty, 1)
         self.work = Panes(["选页", "预览", "格式与保存"], 710, 1)
@@ -189,6 +184,7 @@ class PDFView(QWidget):
         self.pages.currentRowChanged.connect(self.selected)
         self.pages.model().rowsAboutToBeMoved.connect(lambda *args: self.checkpoint())
         self.pages.model().rowsMoved.connect(lambda *args: QTimer.singleShot(0, self.selected))
+        self.pages.itemSelectionChanged.connect(self.dismiss_selection)
         self.pages.itemSelectionChanged.connect(self.update_count)
         self.pick_more = btn("更多", self.show_selection_menu, "link")
         self.pick_more.setToolTip("按奇偶、来源选页或调整页序")
@@ -342,6 +338,7 @@ class PDFView(QWidget):
             field.textChanged.connect(self.changed)
         self.margin.valueChanged.connect(self.changed)
         self.scope.toggled.connect(self.pin_selection)
+        self.only.toggled.connect(self.dismiss_selection)
         self.only.toggled.connect(self.changed)
         self.target_changed()
 
@@ -581,6 +578,7 @@ class PDFView(QWidget):
                 self.pages.addItem(self.entry(offset + i, j, 0))
         self.work.show()
         self.empty.hide()
+        self.count.show()
         self.clearbtn.show()
         self.addbtn.show()
         if fresh:
@@ -661,11 +659,17 @@ class PDFView(QWidget):
         pages.selectionModel().select(chosen, QItemSelectionModel.ClearAndSelect)
         pages.setCurrentRow(min(rows), QItemSelectionModel.NoUpdate)
         self.page_range.clear()
+        if self.host.notice.isVisible() and not self.host.dismiss.isActive():
+            return  # Keep a pending import or cancellation action available.
         count = len(pages.selectedIndexes())
         if self.only.isChecked():
-            self.host.message(f"只保存所选的 {count} 页")
+            self.host.message(f"只保存所选的 {count} 页", owner=pages)
         else:
-            self.host.message(f"已选 {count} 页", "只保存所选页", lambda: self.only.setChecked(True))
+            self.host.message(f"已选 {count} 页", "只保存所选页", lambda: self.only.setChecked(True), owner=pages)
+
+    def dismiss_selection(self):
+        if self.host.notice_owner is self.pages:
+            self.host.close_notice()
 
     def invert(self):
         model = self.pages.model()
@@ -730,6 +734,8 @@ class PDFView(QWidget):
         self.selected()
 
     def order_changed(self, *_):
+        if not self.renumber:
+            self.dismiss_selection()
         self.renumber = True
 
     def update_count(self):
@@ -791,7 +797,7 @@ class PDFView(QWidget):
         self.save_btn.setEnabled(split_ok and (not only or bool(n)) and not (pinned and not marked) and not outside)
         warnings = []
         if only and not n:
-            warnings.append("请在左侧选择要保存的页面。")
+            warnings.append("请选择要保存的页面。")
         if self.photo_rows and (not only or self.photo_rows & rows):
             warnings.append("图片按 144 dpi 放入，每张一页，多帧只取首帧。")
         if self.pw and (not editing or self.protect.currentIndex() == 2):
@@ -803,7 +809,7 @@ class PDFView(QWidget):
                 if not pinned:
                     warnings.append("修改会应用到所有保存的页面。")
                 elif not marked:
-                    warnings.append("没有可修改的页面，请在左侧选页。")
+                    warnings.append("没有可修改的页面，请重新选页。")
                 elif outside and n:
                     warnings.append("选中的页面没有这些修改。请重新选页，或将修改移到所选页。")
                 else:
@@ -909,8 +915,7 @@ class PDFView(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.count.setVisible(self.width() > 465)
-        self.count.setToolTip(self.count.text())
+        self.heading.layout().setDirection(QBoxLayout.TopToBottom if self.width() <= 465 else QBoxLayout.LeftToRight)
 
     def show_zoom(self):
         zoom = self.sheet.zoom
