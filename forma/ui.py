@@ -1869,7 +1869,8 @@ class Window(QMainWindow):
             if self.stack.currentWidget() != page and not self.notice.isVisible():
                 self.message("文件已准备好", "查看", lambda: self.goto(self.stack.indexOf(page)))
 
-        task.finished.connect(done)
+        # The closure owns the task and its decoded result until it is delivered.
+        task.finished.connect(done, Qt.SingleShotConnection)
         task.start()
 
     def state_icon(self, key):
@@ -1911,15 +1912,20 @@ class Window(QMainWindow):
 
     def close_notice(self):
         self.dismiss.stop()
+        # A deferred import can hold the whole decoded document until its action is released.
+        self.notice_fn = None
         self.notice_owner = None
         if self.notice.isVisible():
             transition(self.bar, 4)
         self.notice.hide()
+        self.notice_label.clear()
+        self.notice_label.setToolTip("")
+        self.notice_label.setAccessibleName("")
         self.status.setEnabled(True)
 
     def activate_notice(self):
+        fn = self.notice_fn
         self.close_notice()
-        fn, self.notice_fn = self.notice_fn, None
         if fn:
             fn()
 

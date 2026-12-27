@@ -954,7 +954,8 @@ class PDFView(QWidget):
                 self.preview_error = key, task.error[:48] or "预览未完成"
             self.draw_page(key)
 
-        task.finished.connect(done)
+        # Keep the display pixmap, not a reference cycle through its completed worker.
+        task.finished.connect(done, Qt.SingleShotConnection)
         task.start()
 
     def draw_page(self, key):
