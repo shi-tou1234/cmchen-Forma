@@ -24,9 +24,22 @@ from psd_tools import PSDImage
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_engine import make_dng
 
+from forma import __version__
 from forma.jobs import run
 from tools.assemble import check_layout
 from tools.build_app import ROOT, icon_frames
+
+
+def check_version(exe):
+    path = str(exe)
+    translations = win32api.GetFileVersionInfo(path, r"\VarFileInfo\Translation")
+    assert translations, "Missing EXE version translation table"
+    for language, page in translations:
+        key = rf"\StringFileInfo\{language:04x}{page:04x}"
+        for name in ("FileVersion", "ProductVersion"):
+            assert win32api.GetFileVersionInfo(path, key + "\\" + name) == __version__, "Stale EXE version"
+        assert win32api.GetFileVersionInfo(path, key + r"\ProductName") == "Forma"
+    print("Version OK", __version__, flush=True)
 
 
 def check_icon(exe):
@@ -334,6 +347,7 @@ def main(argv=None):
     if args.variant:
         check_layout(exe.parent, args.variant)
     check_icon(exe)
+    check_version(exe)
     if not args.workers_only:
         desktop(exe)
     with tempfile.TemporaryDirectory(prefix="QA-中文 ") as tmp:

@@ -14,13 +14,14 @@ def test_bundle_check_keeps_layout_icon_and_workers(tmp_path, monkeypatch, capsy
     exe = tmp_path / "Forma.exe"
     exe.touch()
     calls = Mock()
-    for name in ("check_layout", "check_icon", "desktop", "check"):
+    for name in ("check_layout", "check_icon", "check_version", "desktop", "check"):
         monkeypatch.setattr(check_bundle, name, getattr(calls, name))
     before = sys.executable
     options = ["--workers-only"] if workers_only else []
     check_bundle.main([str(exe), "--variant", "no-office", *options])
     calls.check_layout.assert_called_once_with(tmp_path, "no-office")
     calls.check_icon.assert_called_once_with(exe)
+    calls.check_version.assert_called_once_with(exe)
     calls.check.assert_called_once()
     assert calls.check.call_args.args[0] == exe and sys.executable == before
     output = capsys.readouterr().out
@@ -30,3 +31,30 @@ def test_bundle_check_keeps_layout_icon_and_workers(tmp_path, monkeypatch, capsy
     else:
         calls.desktop.assert_called_once_with(exe)
         assert "BUNDLE OK" in output
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows package")
+def test_build_version_is_a_portable_exe_resource(tmp_path):
+    from PyInstaller.utils.win32.versioninfo import load_version_info_from_text_file
+
+    from forma import __version__
+    from tools.build_app import build_version
+
+    path = build_version(tmp_path)
+    info = load_version_info_from_text_file(path)
+    major, minor, patch, build = (list(map(int, __version__.split("."))) + [0, 0, 0])[:4]
+    assert info.ffi.fileVersionMS == info.ffi.productVersionMS == (major << 16) + minor
+    assert info.ffi.fileVersionLS == info.ffi.productVersionLS == (patch << 16) + build
+    fields = {item.name: item.val for item in info.kids[0].kids[0].kids}
+    assert fields["FileVersion"] == fields["ProductVersion"] == __version__
+    assert fields["OriginalFilename"] == "Forma.exe" and fields["ProductName"] == "Forma"
+    assert info.toRaw()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows package")
+def test_empty_translation_table_is_not_a_verified_exe(tmp_path, monkeypatch):
+    import check_bundle
+
+    monkeypatch.setattr(check_bundle.win32api, "GetFileVersionInfo", lambda *args: ())
+    with pytest.raises(AssertionError, match="translation"):
+        check_bundle.check_version(tmp_path / "Forma.exe")
