@@ -11,6 +11,7 @@ import pymupdf as fitz
 
 from . import images
 from .core import IMAGE, MAX_PAGES, PDF_EXPORTS, TESS, check_pixels, detect, require, split_ranges
+from .pdfbookmarks import Bookmarks
 
 
 def opened(stack, path, pw="", *, kind="pdf", page=0):
@@ -342,8 +343,13 @@ def convert(paths, kinds, target, o, out, progress):
             progress(5 + (75 if searchable or target in ("pdf", "merge") else 24) * (n + 1) // len(pages))
         if target in ("pdf", "merge"):
             progress(85)
+            bookmarks = Bookmarks(inputs) if o.get("bookmarks") else None
+            if bookmarks:
+                bookmarks.apply(doc, pages)
             write(doc, out("pdf"), o)
             note = "已另存加密副本" if o.get("newpw") else "已另存未加密副本"
+            if bookmarks:
+                note += " · " + bookmarks.summary()
             if "gif" in kinds:
                 note += " · GIF 取首帧"
             return with_ocr_summary(note, counts)
