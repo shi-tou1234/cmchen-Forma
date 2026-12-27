@@ -127,6 +127,22 @@ class Sheet(QWidget):
         painter.end()
 
 
+class PageList(QListWidget):
+    def resizeEvent(self, event):
+        item = self.currentItem()
+        # Keep a visible current page in view when the window loses height.
+        # Do not undo a user's scroll to another part of the document.
+        old_height = event.oldSize().height()
+        follow = (
+            item is not None
+            and event.size().height() < old_height
+            and 0 <= self.visualItemRect(item).top() < old_height
+        )
+        super().resizeEvent(event)
+        if follow:
+            self.scrollToItem(item)
+
+
 class PDFView(QWidget):
     def __init__(self, host):
         super().__init__()
@@ -156,11 +172,10 @@ class PDFView(QWidget):
         )
         self.empty = host.drop("打开 PDF 或图片", "拖动缩略图排序，选页后可旋转、删除或单独提取。", "pdf")
         lay.addWidget(self.empty, 1)
-        self.work = Panes(["选页", "预览", "格式与保存"], 675, 1)
+        self.work = Panes(["选页", "预览", "格式与保存"], 710, 1)
         side, left = panel(8)
-        side.setFixedWidth(165)
         self.renumber = True
-        self.pages = QListWidget()
+        self.pages = PageList()
         for signal in (
             self.pages.model().rowsInserted,
             self.pages.model().rowsRemoved,
@@ -196,7 +211,8 @@ class PDFView(QWidget):
         self.down = btn("下移", lambda: self.move(1))
         self.movebar = row(self.up, self.down)
         left.addWidget(self.movebar)
-        self.work.add(side, 165)
+        # Leave room for a landscape thumbnail, three digits and the scrollbar.
+        self.work.add(side, 196)
         mid = QWidget()
         center = box(mid)
         self.undo_btn = btn("撤销", self.undo, "", "undo")
