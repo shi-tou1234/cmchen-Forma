@@ -13,18 +13,32 @@ def text_kind(path):
 
 
 def find_text(text, query, offset, backward):
-    """Find one literal occurrence without collecting or case-folding the whole book."""
+    """Find one literal occurrence and keep offsets in the original string."""
     if backward:
         # Search from the end without an array of every matching position.
         text, query, offset = text[::-1], query[::-1], len(text) - offset
-    pattern = re.compile(re.escape(query), re.IGNORECASE)
-    hit = pattern.search(text, offset)
-    wrapped = hit is None and offset > 0
+    if text.isascii() and query.isascii():
+        # str.find avoids repeated regex comparisons on long runs in logs.
+        text, query = text.lower(), query.lower()
+
+        def locate(start):
+            return text.find(query, start)
+    else:
+        # Lowercasing some Unicode characters (e.g. İ) would change indices.
+        pattern = re.compile(re.escape(query), re.IGNORECASE)
+
+        def locate(start):
+            hit = pattern.search(text, start)
+            return hit.start() if hit else -1
+
+    pos = locate(offset)
+    wrapped = pos < 0 and offset > 0
     if wrapped:
-        hit = pattern.search(text)
-    if not hit:
+        pos = locate(0)
+    if pos < 0:
         return None, False
-    pos = len(text) - hit.end() if backward else hit.start()
+    if backward:
+        pos = len(text) - pos - len(query)
     return [pos, pos + len(query)], wrapped
 
 

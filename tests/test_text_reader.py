@@ -141,6 +141,20 @@ def test_repeated_search_returns_only_one_location_and_a_bounded_text_window(tmp
     assert "matches" not in item and len(item["text"]) == 10_000
 
 
+@pytest.mark.parametrize("prefix", ["", "日志：İ🌼"])
+@pytest.mark.parametrize("backward", [False, True])
+def test_literal_search_wraps_when_the_only_hit_straddles_the_offset(tmp_path, prefix, backward):
+    path = tmp_path / "状态.log"
+    text = prefix + "a.B[id]" + "A" * 30_000
+    path.write_bytes(text.encode())
+    match = [len(prefix), len(prefix) + 7]
+    for offset, wrapped in [(len(prefix) + 3, True), (len(text) if backward else 0, False)]:
+        item = read(path, query="A.b[ID]", offset=offset, backward=backward)
+        assert item["match"] == match and item["wrapped"] is wrapped
+    item = read(path, query="a" * 159 + "z", offset=200, backward=backward)
+    assert item["match"] is None and not item["wrapped"]
+
+
 @pytest.mark.parametrize("removed, message", [(False, "已变更"), (True, "文本文件已移动")])
 def test_replacement_during_read_cannot_be_shown_as_the_original_version(tmp_path, monkeypatch, removed, message):
     from forma import textreader
