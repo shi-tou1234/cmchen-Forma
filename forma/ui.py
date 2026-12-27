@@ -60,6 +60,7 @@ from .core import (
 )
 from .editor import Editor
 from .slideoptions import SlideOptions
+from .slidepreview import SlidePreview
 from .motion import TAP, TRAVEL, Check, Counter, Indicator, Progress, Tween, color, transition
 from .pdfoptions import SplitOptions, searchable_option
 from .pdfview import PDFView
@@ -393,6 +394,8 @@ class Convert(QWidget):
         single.addWidget(self.cover, 1)
         self.sample = SheetPreview()
         single.addWidget(self.sample, 1)
+        self.slide_preview = SlidePreview()
+        single.addWidget(self.slide_preview, 1)
         single.addWidget(self.file_title)
         single.addWidget(self.file_desc)
         left.addWidget(self.card, 1)
@@ -423,6 +426,7 @@ class Convert(QWidget):
         props.addWidget(self.password)
         self.slides = SlideOptions()
         self.slides.changed.connect(self.review_options)
+        self.slides.changed.connect(self.update_sample)
         props.addWidget(self.slides)
         self.split = SplitOptions(allow_manual=False)
         self.split.changed.connect(self.review_options)
@@ -810,10 +814,12 @@ class Convert(QWidget):
         self.split.setVisible(t == "split")
         self.ocr.setVisible(pdf and t in ("txt", "md", "docx"))
         sheet_data = t == "csv" and kinds == {"xlsx"}
-        self.sample_btn.setVisible(sheet_data and total == 1)
+        self.sample_btn.setVisible(total == 1 and (sheet_data or bool(self.slides.scope)))
         if self.sample_btn.isHidden():
             self.sample_btn.setChecked(False)
         self.sheets.set_items(active if sheet_data else [])
+        if not self.sample_btn.isHidden() and (self.slides.scope or not self.sample_btn.isChecked()):
+            self.update_sample()
         self.frame.setVisible(t == "animate")
         self.direction.setVisible(t == "join")
         self.dims.setVisible(imgs)
@@ -980,15 +986,21 @@ class Convert(QWidget):
             table.scrollToItem(table.item(dest, 0))
 
     def update_sample(self, *_):
-        show = self.sample_btn.isChecked()
-        self.sample_btn.setText("收起数据" if show else "查看数据")
+        slide = bool(self.slides.scope)
+        sheet = self.target.currentData() == "csv" and len(self.items) == 1 and self.items[0]["kind"] == "xlsx"
+        show = self.sample_btn.isChecked() and len(self.items) == 1 and (slide or sheet)
+        self.sample_btn.setText(("收起" if show else "查看") + ("提取内容" if slide else "数据"))
         self.cover.setVisible(not show)
         self.file_desc.setVisible(not show)
         margin = 12 if show else 19
         self.card.layout().setContentsMargins(margin, margin, margin, margin)
-        if show:
+        if show and slide:
+            self.slide_preview.select(self.items[0], self.target.currentData(), self.slides.options())
+        elif self.slide_preview.source:
+            self.slide_preview.reset()
+        if show and sheet:
             self.sample.select(self.items[0], self.sheets.picker.currentData() or 1)
-        else:
+        elif self.sample.source:
             self.sample.reset()
 
     def inspect(self, index=None):
@@ -2134,6 +2146,7 @@ class Window(QMainWindow):
             return
         for view in (self.home, self.docs):
             view.sample.shutdown()
+            view.slide_preview.shutdown()
         for worker in [self.reader, self.tasks.worker, self.pdf.loading]:
             if worker:
                 worker.stop.set()

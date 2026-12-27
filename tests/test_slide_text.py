@@ -11,7 +11,7 @@ from PySide6.QtTest import QTest
 from forma import core, office
 from forma.engine import execute
 from forma.jobs import run
-from test_ui import app as app, saved_files, win as win
+from test_ui import app as app, saved_files, wait_for, win as win
 
 
 def text_box(shapes, text):
@@ -351,3 +351,103 @@ def test_slide_sample_checks_source_page_and_output_format(tmp_path, page):
     other.write_bytes(b"abc")
     with pytest.raises(ValueError, match="PPTX"):
         execute(preview_job(other), tmp_path)
+
+
+def test_inline_slide_preview_follows_notes_and_original_page_numbers(win, app, tmp_path):
+    view = win.home
+    src = with_notes(tmp_path)
+    select_text(view, src)
+    preview = view.slide_preview
+    assert preview.isHidden() and preview.worker is None and view.sample_btn.isVisible()
+    view.sample_btn.click()
+    wait_for(app, lambda: "正文内容1" in preview.text.toPlainText())
+    assert preview.text.isReadOnly() and not view.cover.isVisible()
+    assert "讲稿" not in preview.text.toPlainText()
+    assert preview.pages.count() == 2 and preview.pages.itemData(1) == 3
+    assert "跳过 1 张隐藏页" in preview.status.text()
+    if app.platformName() == "offscreen":
+        # The virtual desktop can have no active window after a slow probe.
+        win.activateWindow()
+    preview.text.setFocus()
+    app.processEvents()
+    if app.platformName() == "offscreen":
+        assert win.isActiveWindow() and preview.text.hasFocus()
+    QTest.keyClick(preview.text, Qt.Key_PageDown, Qt.ControlModifier)
+    assert not preview.text.toPlainText()
+    wait_for(app, lambda: "正文内容3" in preview.text.toPlainText())
+    assert preview.previous.isEnabled() and not preview.next.isEnabled()
+    view.slides.hidden.click()
+    wait_for(app, lambda: preview.pages.count() == 3 and "正文内容3" in preview.text.toPlainText())
+    preview.previous.click()
+    wait_for(app, lambda: "正文内容2" in preview.text.toPlainText())
+    assert "隐藏页" in preview.text.toPlainText() and "讲稿2" not in preview.text.toPlainText()
+    view.slides.notes.click()
+    wait_for(app, lambda: "讲稿2" in preview.text.toPlainText())
+    view.slides.hidden.click()
+    assert not preview.text.toPlainText()
+    wait_for(app, lambda: preview.pages.count() == 2 and "正文内容3" in preview.text.toPlainText())
+    preview.pages.setCurrentIndex(0)
+    wait_for(app, lambda: "讲稿1" in preview.text.toPlainText())
+    view.target.setCurrentIndex(view.outputs.index("md"))
+    wait_for(app, lambda: preview.text.toPlainText().startswith("# 第 1 页"))
+    assert "讲稿" not in preview.text.toPlainText() and not view.slides.options()
+    assert "Markdown" in preview.status.text()
+    view.sample_btn.click()
+    assert view.cover.isVisible() and preview.isHidden() and not preview.text.toPlainText()
+    assert not preview.pages.count() and not preview.source
+
+
+def test_slide_preview_cancels_quick_changes_and_drops_data_on_clear_and_close(win, app, tmp_path):
+    win.set_motion(True)
+    win.resize(360, 600)
+    win.dark.setCurrentIndex(1)
+    win.goto(3)
+    view = win.docs
+    src = with_notes(tmp_path)
+    select_text(view, src)
+    view.work.select(0)
+    preview = view.slide_preview
+    view.sample_btn.click()
+    wait_for(app, lambda: preview.worker is not None)
+    first = preview.worker
+    view.slides.notes.click()
+    view.slides.hidden.click()
+    view.slides.notes.click()
+    assert first.stop.is_set()
+    wait_for(app, lambda: preview.pages.count() == 3)
+    assert "讲稿" not in preview.text.toPlainText() and win.width() == 360
+    assert preview.text.viewport().height() >= 3 * preview.text.fontMetrics().height()
+    assert preview.pages.width() >= 90
+    src.write_bytes(b"changed")
+    preview.next.click()
+    wait_for(app, lambda: "已变更" in preview.status.text())
+    assert not preview.text.toPlainText() and not preview.pages.count()
+    view.clear()
+    assert preview.source is None and not preview.delay.isActive() and preview.isHidden()
+    src = with_notes(tmp_path, "另一份")
+    select_text(view, src)
+    view.work.select(0)
+    view.sample_btn.click()
+    wait_for(app, lambda: preview.worker is not None)
+    last = preview.worker
+    assert win.close()
+    assert preview.worker is None and not last.isRunning() and last.stop.is_set()
+    assert not preview.text.toPlainText()
+
+
+def test_previewing_one_slide_does_not_change_export_range_or_history(win, app, tmp_path):
+    view = win.home
+    src = with_notes(tmp_path)
+    select_text(view, src)
+    view.slides.notes.click()
+    view.sample_btn.click()
+    preview = view.slide_preview
+    wait_for(app, lambda: "讲稿1" in preview.text.toPlainText())
+    preview.next.click()
+    wait_for(app, lambda: "正文内容3" in preview.text.toPlainText())
+    (path,) = saved_files(win, app, view.start)
+    text = path.read_text(encoding="utf-8")
+    assert "讲稿1" in text and "正文内容3" in text and "正文内容2" not in text
+    assert "正文内容3" not in win.settings.value("history", "")
+    view.open([str(with_notes(tmp_path, "另一份"))])
+    assert view.sample_btn.isHidden() and preview.isHidden() and not preview.text.toPlainText()
