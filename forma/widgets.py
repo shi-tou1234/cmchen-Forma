@@ -516,7 +516,17 @@ def probe(parent, paths, view="", **opts):
     return task.result
 
 
+def preview_images(parent, data=None, *, series=()):
+    from .imagepreview import ImagePreview
+
+    dialog = ImagePreview(parent, data, series=series)
+    dialog.exec()
+    dialog.deleteLater()
+
+
 def preview(parent, path, pw="", *, series=()):
+    from .core import IMAGE
+
     if Path(path).suffix.lower() == ".zip":
         return open_folder(path)
     data = probe(
@@ -524,13 +534,16 @@ def preview(parent, path, pw="", *, series=()):
     )
     if not data:
         return
-    if data["items"][0]["kind"] == "pdf":
+    kind = data["items"][0]["kind"]
+    if kind == "pdf":
         from .pdfpreview import PDFPreview
 
         dialog = PDFPreview(parent, data, series=series)
         dialog.exec()
         dialog.deleteLater()
         return
+    if kind in IMAGE:
+        return preview_images(parent, data)
     dialog = QDialog(parent)
     dialog.setWindowTitle("结果预览  ·  " + Path(path).name)
     lay = box(dialog, m=15)

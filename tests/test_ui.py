@@ -1,5 +1,6 @@
 """Qt integration tests on the native Windows platform with hidden windows."""
 
+import os
 import time
 import zipfile
 from pathlib import Path
@@ -8,6 +9,7 @@ import pymupdf as fitz
 import pytest
 from PIL import Image
 from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtGui import QFont, QFontDatabase, QFontMetrics
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QCheckBox, QInputDialog, QPushButton
 
@@ -16,8 +18,24 @@ from forma import widgets
 
 
 @pytest.fixture(scope="module")
-def app():
+def app(request):
     app = QApplication.instance() or QApplication([])
+    if request.config.getoption("--offscreen"):
+        assert app.platformName() == "offscreen"
+        assert app.testAttribute(Qt.AA_DontUseNativeDialogs)
+        # On Windows the offscreen plugin can start with an empty font database.
+        # Box glyphs for every character give wrong label widths and hide missing text.
+        if os.name == "nt":
+            fonts = Path(os.environ["WINDIR"]) / "Fonts"
+            for family, files in [
+                ("Microsoft YaHei UI", ("msyh.ttc", "msyhbd.ttc")),
+                ("Segoe UI", ("segoeui.ttf", "seguisb.ttf")),
+            ]:
+                if family not in QFontDatabase.families():
+                    for filename in files:
+                        if (fonts / filename).is_file():
+                            QFontDatabase.addApplicationFont(str(fonts / filename))
+        assert QFontMetrics(QFont("Microsoft YaHei UI")).inFont("页"), "Qt needs a Chinese font for layout tests"
     if app.style().objectName() != "fusion":
         app.setStyle("Fusion")
     return app
@@ -28,7 +46,10 @@ def win(app, tmp_path, monkeypatch):
     errors = []
     monkeypatch.setattr(widgets, "warn", lambda parent, msg: errors.append(msg))
     w = ui.Window(QSettings(str(tmp_path / "test.ini"), QSettings.IniFormat))
-    w.setAttribute(Qt.WA_DontShowOnScreen)
+    # The offscreen plugin has its own virtual desktop. Hiding the window
+    # from that desktop would also prevent focus and keyboard shortcuts.
+    if app.platformName() != "offscreen":
+        w.setAttribute(Qt.WA_DontShowOnScreen)
     w.show()
     app.processEvents()
     yield w
