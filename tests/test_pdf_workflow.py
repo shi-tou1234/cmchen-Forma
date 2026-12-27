@@ -311,6 +311,57 @@ def scan_image():
         return page.get_pixmap(dpi=144).tobytes("png")
 
 
+def test_merge_mixed_files_in_order_without_flattening_existing_pages(tmp_path):
+    photo = tmp_path / "扫描.png"
+    photo.write_bytes(scan_image())
+    src = document(tmp_path, "说明", ["Introduction", "Appendix"])
+    original = src.read_bytes()
+    result = run(
+        dict(
+            paths=[photo, src, photo],
+            target="merge",
+            name="汇总",
+            folder=str(tmp_path),
+            options={"dpi": 144, "searchable": True},
+        )
+    )
+    with fitz.open(result["paths"][0]) as doc:
+        assert len(doc) == 4
+        assert doc[0].rect == doc[3].rect == fitz.Rect(0, 0, 355, 260)
+        assert doc[0].search_for("2026") and doc[3].search_for("2026")
+        assert doc[1].get_text().strip() == "Introduction" and not doc[1].get_images()
+        assert doc[2].get_text().strip() == "Appendix"
+    assert src.read_bytes() == original
+
+
+def test_quick_mixed_merge_keeps_encryption_and_allows_reordering(win, app, tmp_path, monkeypatch):
+    plain = document(tmp_path, "说明", ["Editable"])
+    locked = tmp_path / "加密.pdf"
+    with fitz.open(plain) as doc:
+        doc.save(locked, encryption=fitz.PDF_ENCRYPT_AES_256, owner_pw="secret", user_pw="secret")
+    photo = tmp_path / "封面.png"
+    photo.write_bytes(scan_image())
+    files = iter([locked, photo])
+    monkeypatch.setattr(win, "files", lambda mode: [str(next(files))])
+    h = win.home
+    h.quick_open("merge")
+    wait_for(app, lambda: win.reader is None)
+    h.start.click()
+    wait_for(app, lambda: win.reader is None)
+    assert h.target.currentData() == "merge" and not h.table.isColumnHidden(3)
+    assert h.searchable.isVisible() and h.password.isVisible() and "保留原密码" in h.hint.text()
+    h.move(1, -1)
+    h.password.setText("secret")
+    h.searchable.click()
+    h.folder.setText(str(tmp_path))
+    (output,) = saved_files(win, app, h.start)
+    with fitz.open(output) as doc:
+        assert doc.needs_pass and doc.authenticate("secret")
+        assert len(doc) == 2 and doc[0].search_for("2026")
+        assert doc[1].get_text().strip() == "Editable"
+    assert "secret" not in win.settings.value("history")
+
+
 def test_searchable_pdf_preserves_pixels_and_existing_text(tmp_path):
     src = tmp_path / "扫描与原生文字.pdf"
     with fitz.open() as doc:

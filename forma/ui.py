@@ -529,8 +529,7 @@ class Convert(QWidget):
     def add_files(self):
         if not self.awaiting_merge:
             return self.host.choose(self.mode)
-        mode = "pdf" if self.items[0]["kind"] == "pdf" else "image"
-        paths = self.host.files(mode)
+        paths = self.host.files("merge")
         if paths:
             self.host.read_files(self, paths)
 
@@ -631,9 +630,7 @@ class Convert(QWidget):
             self.table.viewport()._outgoing.clear()
         self.table.clearSelection()
         self.table.setRowCount(n)
-        sortable = n > 1 and (
-            all(it["kind"] in IMAGE for it in self.items) or all(it["kind"] == "pdf" for it in self.items)
-        )
+        sortable = n > 1 and all(it["kind"] in IMAGE or it["kind"] == "pdf" for it in self.items)
         self.table.setColumnHidden(3, not sortable)
         icons = {}
         for i, item in enumerate(self.items):
@@ -735,14 +732,15 @@ class Convert(QWidget):
         t = self.target.currentData()
         if self.awaiting_merge and t != "pdf":
             self.awaiting_merge = False
-        self.add.setText("继续添加 PDF" if self.awaiting_merge and active[0]["kind"] == "pdf" else "添加文件")
+        self.add.setText("继续添加" if self.awaiting_merge else "添加文件")
         if not subset:
             self.whole_target = t
         kinds = {i["kind"] for i in active}
         imgs = kinds <= set(IMAGE)
         pdf = kinds == {"pdf"}
+        mixed = "pdf" in kinds and not pdf and kinds - {"pdf"} <= set(IMAGE)
         group = t in ("merge", "join", "animate")
-        editing = pdf and t in ("pdf", "merge", "split")
+        editing = "pdf" in kinds and t in ("pdf", "merge", "split")
         if getattr(self, "display_target", None) != t:
             transition(self.options.viewport(), -4)
             self.display_target = t
@@ -765,11 +763,13 @@ class Convert(QWidget):
         self.dims.setVisible(imgs)
         self.keep.setVisible(imgs)
         lossy = t in ("jpg", "webp", "heic", "heif", "avif")
-        pdfout = (pdf or imgs) and t in ("pdf", "merge", "split")
+        pdfout = (pdf or imgs or mixed) and t in ("pdf", "merge", "split")
         self.compress.setVisible(pdfout)
         self.searchable.setVisible(pdfout)
         self.qual.setVisible(lossy or (pdfout and self.compress.isChecked()))
-        self.res.setVisible((pdfout and (imgs or self.compress.isChecked())) or (not imgs and t in RASTER))
+        self.res.setVisible(
+            (pdfout and (imgs or mixed or self.compress.isChecked())) or (not imgs and t in RASTER)
+        )
         self.strip.setVisible(imgs and t in ("jpg", "png", "webp", "avif", "heic", "heif", "tiff"))
         self.cut.setVisible(imgs and t in ("png", "webp", "avif", "tiff", "ico", "gif", "join"))
         self.limit.setVisible(imgs and lossy)
@@ -780,7 +780,7 @@ class Convert(QWidget):
         self.toggle.setVisible(has)
         self.more.setVisible(has and self.toggle.isChecked())
         if self.awaiting_merge:
-            msg = "还需至少一个同类文件。点右上角添加，或直接拖进来。"
+            msg = "请再添加至少一份 PDF 或图片。点右上角添加，或直接拖进来。"
         elif not t:
             msg = "请先选择同类文件，或到设置查看哪些功能可用。"
         elif group:
@@ -1820,14 +1820,18 @@ class Window(QMainWindow):
             self.message("已取消本次处理", "重新开始", lambda: self.tasks.restart(record))
 
     def files(self, mode="convert"):
-        photos = "图片 (*.jpg *.jpeg *.png *.webp *.tif *.tiff *.heic *.heif *.avif *.bmp *.ico *.svg *.psd *.psb *.gif *.dng *.arw *.cr2 *.cr3 *.nef *.raf *.rw2 *.orf *.pef)"
+        image_types = (
+            "*.jpg *.jpeg *.png *.webp *.tif *.tiff *.heic *.heif *.avif *.bmp *.ico *.svg *.psd "
+            "*.psb *.gif *.dng *.arw *.cr2 *.cr3 *.nef *.raf *.rw2 *.orf *.pef"
+        )
+        photos = f"图片 ({image_types})"
         docs = "*.doc *.docx *.odt *.rtf *.txt *.md *.markdown *.htm *.html"
         office_docs = f"办公文档 ({docs} *.xls *.xlsx *.ods *.csv *.ppt *.pptx *.odp)"
         filters = {
             "image": photos,
             "compress": photos,
             "pdf": "PDF (*.pdf)",
-            "merge": "PDF (*.pdf)",
+            "merge": f"PDF 和图片 (*.pdf {image_types})",
             "office": office_docs,
             "doc": office_docs.replace("办公文档 (", "文档和 PDF (*.pdf "),
             "docx": f"文字文档和 PDF (*.pdf {docs.replace('*.docx ', '')})",

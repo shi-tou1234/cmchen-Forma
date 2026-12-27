@@ -256,25 +256,27 @@ def convert(paths, kinds, target, o, out, progress):
         counts = Counter()
         pdf_output = target in ("pdf", "merge", "split")
         searchable = pdf_output and o.get("searchable")
-        if kinds[0] in IMAGE:
-            for i, (p, k) in enumerate(zip(paths, kinds)):
-                add_image(doc, p, k, o)
-                if searchable:
-                    counts[add_text_layer(doc[-1])] += 1
-                progress(5 + int(80 * (i + 1) / len(paths)))
-            write(doc, out("pdf"), o)
-            return with_ocr_summary("动画和多帧图片取首帧" if "gif" in kinds else "", counts)
-        inputs = [opened(stack, p, o.get("pw", "")) for p in paths]
+        # A photo contributes one page. Decode it only when its turn comes,
+        # without flattening any neighbouring PDF pages.
+        inputs = [
+            None if kind in IMAGE else opened(stack, path, o.get("pw", ""))
+            for path, kind in zip(paths, kinds, strict=True)
+        ]
+        lengths = [1 if source is None else len(source) for source in inputs]
         pages = o.get("pages")
         if pages is None:
-            pages = [[i, j, 0] for i, d in enumerate(inputs) for j in range(len(d))]
+            require(sum(lengths) <= MAX_PAGES, "合并后超过 2000 页，请分批处理")
+            pages = [[i, j, 0] for i, count in enumerate(lengths) for j in range(count)]
         require(0 < len(pages) <= MAX_PAGES, "请选择 1 至 2000 页")
         if target == "split":
             groups = split_ranges(len(pages), o.get("split_every", 1), o.get("split_after"))
         stamp = load_stamp(o)
         for n, (i, j, rot) in enumerate(pages):
-            require(0 <= i < len(inputs) and 0 <= j < len(inputs[i]), "页号无效，源文档可能已变更")
-            doc.insert_pdf(inputs[i], from_page=j, to_page=j, links=False, widgets=False, final=0)
+            require(0 <= i < len(inputs) and 0 <= j < lengths[i], "页号无效，源文档可能已变更")
+            if inputs[i] is None:
+                add_image(doc, paths[i], kinds[i], o)
+            else:
+                doc.insert_pdf(inputs[i], from_page=j, to_page=j, links=False, widgets=False, final=0)
             p = doc[-1]
             for a in list(p.annots() or []):
                 if a.type[0] in (
@@ -289,11 +291,14 @@ def convert(paths, kinds, target, o, out, progress):
             )
             if status:
                 counts[status] += 1
-            progress(5 + (75 if searchable else 24) * (n + 1) // len(pages))
+            progress(5 + (75 if searchable or target in ("pdf", "merge") else 24) * (n + 1) // len(pages))
         if target in ("pdf", "merge"):
-            progress(85 if searchable else 55)
+            progress(85)
             write(doc, out("pdf"), o)
-            return with_ocr_summary("已另存加密副本" if o.get("newpw") else "已另存未加密副本", counts)
+            note = "已另存加密副本" if o.get("newpw") else "已另存未加密副本"
+            if "gif" in kinds:
+                note += " · 动画和多帧图片取首帧"
+            return with_ocr_summary(note, counts)
         if target in ("txt", "md", "docx"):
             return text_export(doc, target, o, out, progress)
         if target == "split":

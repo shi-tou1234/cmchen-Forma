@@ -229,7 +229,7 @@ def choices(kinds, engine="auto"):
     if len(kinds) > 1:
         if all(k in IMAGE for k in kinds):
             common = ["merge", "join", "animate"] + common
-        if all(k == "pdf" for k in kinds):
+        elif all(k == "pdf" or k in IMAGE for k in kinds):
             common = ["merge"] + common
     return common
 
