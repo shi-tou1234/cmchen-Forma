@@ -135,15 +135,20 @@ def probe(paths, opts, work, progress):
                 require(k in IMAGE, "此文件已不是图片，请检查所在目录。")
             if opts.get("project_only"):
                 require(k == "forma", "此文件已不是图层工程，请检查所在目录。")
-            item = source_info(path, k)
             if k == "forma":
                 from .project import unpack
 
                 require(mode == "image" and len(paths) == 1, "请在「编辑图片」中单独打开 Forma 图层工程。")
-                info = unpack(path, work / "layers.rgba", progress)
-                require(source_info(path, k) == item, "图层工程已变更，请重新打开。")
+                try:
+                    item = source_info(path, k)
+                    info = unpack(path, work / "layers.rgba", progress)
+                    current = source_info(path, k)
+                except FileNotFoundError as error:
+                    raise ValueError("图层工程已移动或不存在，请检查所在目录。") from error
+                require(current == item, "图层工程已变更，请重新打开。")
                 item.update(project=info, dims=[info["width"], info["height"]])
                 return {"items": [item]}
+            item = source_info(path, k)
             if not mode and k == "xlsx":
                 from .sheets import worksheet_info
 

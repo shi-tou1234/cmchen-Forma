@@ -174,6 +174,50 @@ def test_bad_project_reports_which_editor_can_open_it(tmp_path):
         run(dict(paths=[path], target="probe", options={"view": "image"}))
 
 
+@pytest.mark.parametrize("damage", ["truncated", "missing_first", "missing_manifest"])
+def test_worker_reports_project_damage_instead_of_an_office_or_zip_error(tmp_path, damage):
+    path = tmp_path / "草稿.forma"
+    if damage == "missing_manifest":
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("layers/00.rgba", bytes(24))
+    elif damage == "missing_first":
+        make_archive(path, manifest(), [("layers/01.rgba", bytes(24))])
+    else:
+        make_archive(path, manifest())
+        path.write_bytes(path.read_bytes()[:-16])
+    original = path.read_bytes()
+    with pytest.raises(ValueError, match="图层工程"):
+        run(dict(paths=[path], target="probe", options={"view": "image"}))
+    assert path.read_bytes() == original and list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("moved", [True, False])
+def test_changed_project_is_not_returned_even_if_pixels_finished_loading(tmp_path, monkeypatch, moved):
+    import os
+
+    from forma import project
+    from forma.engine import execute
+
+    path = tmp_path / "草稿.forma"
+    make_archive(path, manifest())
+    modified = path.stat().st_mtime_ns
+
+    original = project.unpack
+
+    def change(source, dest, progress):
+        result = original(source, dest, progress)
+        if moved:
+            path.rename(tmp_path / "其他.forma")
+        else:
+            path.write_bytes(b"replaced")
+            os.utime(path, ns=(modified, modified))
+        return result
+
+    monkeypatch.setattr(project, "unpack", change)
+    with pytest.raises(ValueError, match="图层工程已"):
+        execute(dict(paths=[path], target="probe", options={"view": "image"}), tmp_path)
+
+
 def test_project_preserves_editable_rgba_and_settings_without_the_source(tmp_path):
     from forma import project
 

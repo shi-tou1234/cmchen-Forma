@@ -85,6 +85,7 @@ def destination(k, kinds):
 
 
 MAX_SIZE = 512 * 1024**2
+INVALID_PROJECT = "图层工程损坏或内容不完整，请尝试打开另一份副本。"
 MAX_PIXELS = 60_000_000
 MAX_PAGES = 2000
 MAX_WORKSPACE_PAGES = 500
@@ -99,7 +100,7 @@ def label(k):
 
 
 def has_project_suffix(path):
-    """Route UI actions only. The worker identifies the container independently."""
+    """Hint for routing and error messages. The worker identifies the container independently."""
     return Path(path).suffix.lower() == ".forma"
 
 
@@ -399,7 +400,7 @@ def inspect_zip(p):
             for k, s in [("odt", "text"), ("ods", "spreadsheet"), ("odp", "presentation")]:
                 if mime == "application/vnd.oasis.opendocument." + s:
                     return k
-    raise ValueError("无法识别的 Office 文档包")
+    raise ValueError(INVALID_PROJECT if has_project_suffix(p) else "无法识别的 Office 文档包")
 
 
 def binary_kind(p):
@@ -410,7 +411,10 @@ def binary_kind(p):
     if b.startswith(b"%PDF-"):
         return "pdf"
     if b.startswith(b"PK\x03\x04"):
-        return inspect_zip(p)
+        try:
+            return inspect_zip(p)
+        except zipfile.BadZipFile as error:
+            raise ValueError(INVALID_PROJECT if has_project_suffix(p) else "文档包损坏或内容不完整。") from error
     if b.startswith(olefile.MAGIC):
         with olefile.OleFileIO(str(p)) as db:
             require(
@@ -488,7 +492,7 @@ def detect(p):
     if re.search(r"<svg(?:\s|>)", s[:4096], re.I):
         require(ET.fromstring(s).tag.split("}")[-1] == "svg", "SVG 结构不正确")
         return "svg"
-    require(ext != "forma", "图层工程损坏或内容不完整。")
+    require(ext != "forma", INVALID_PROJECT)
     if re.search(r"^\s*(?:<!doctype html|<html\b|<head\b|<body\b|<p\b|<h[1-6]\b|<table\b)", s, re.I):
         return "html"
     if ext in ("md", "markdown") or re.search(r"^#{1,6} ", s, re.M):

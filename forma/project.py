@@ -4,12 +4,12 @@ import json
 import zipfile
 import zlib
 
+from .core import INVALID_PROJECT as INVALID
 from .core import MAX_SIZE, local, require
 
 MANIFEST = "project.json"
 MAX_MANIFEST = 128 * 1024
 CANVAS_LIMIT = "编辑画布上限 2400 万像素、40 层，所有图层合计最多 8000 万像素"
-INVALID = "图层工程损坏或内容不完整。"
 
 
 def canvas_fits(dims, count):
