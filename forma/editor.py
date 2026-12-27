@@ -289,6 +289,9 @@ class Editor(QWidget):
         self.view.setMinimumWidth(230)
         self.back = btn("撤销", self.go_back, pic="undo")
         self.forward = btn("重做", self.go_forward, pic="redo")
+        undo_key, redo_key = "Ctrl+Z", "Ctrl+Y"
+        self.back.setToolTip("撤销 · " + undo_key)
+        self.forward.setToolTip("重做 · " + redo_key)
         center.addWidget(row(self.back, self.forward, None, self.compare))
         center.addWidget(self.view, 1)
         self.hint = lbl("", "muted", True)
@@ -399,7 +402,10 @@ class Editor(QWidget):
         self.project_save = ProjectOptions(self)
         self.project_button = fold(props, "保存图层工程", self.project_save)
         self.project_button.clicked.connect(self.project_save.scroll_to_save)
-        self.project_button.setToolTip("Ctrl + Shift + S  保存为 .forma，稍后继续编辑")
+        image_key, project_key = "Ctrl+S", "Ctrl+Shift+S"
+        self.image_hint = image_key.replace("+", " + ") + "  保存图片"
+        self.project_hint = project_key.replace("+", " + ") + "  保存工程"
+        self.project_button.setToolTip("保存为 .forma，稍后继续编辑 · " + project_key)
         self.pick_bg = btn("去纯色背景…", lambda: self.set_tool("pick"))
         props.addWidget(self.pick_bg)
         self.meta_btn = btn("查看拍摄信息", self.exif, "link")
@@ -408,16 +414,18 @@ class Editor(QWidget):
         self.properties = scroll(right, 267)
         self.work.add(self.properties, 267)
         lay.addWidget(self.work, 1)
-        self.empty = host.drop("打开要编辑的图片", "裁剪、调色、添加文字或水印，导出为新图片。", "image")
+        self.empty = host.drop(
+            "打开图片或图层工程", "裁剪、调色或添加水印，也可以打开 .forma 工程继续编辑。", "image"
+        )
         lay.addWidget(self.empty, 1)
         self.work.hide()
         self.export.hide()
         self.set_tool("brush")
         for key, fn in [
-            ("Ctrl+Z", self.go_back),
-            ("Ctrl+Y", self.go_forward),
-            ("Ctrl+S", self.save),
-            ("Ctrl+Shift+S", self.project_save.reveal),
+            (undo_key, self.go_back),
+            (redo_key, self.go_forward),
+            (image_key, self.save),
+            (project_key, self.project_save.reveal),
         ]:
             sh = QShortcut(QKeySequence(key), self)
             sh.setContext(Qt.WidgetWithChildrenShortcut)
@@ -582,6 +590,13 @@ class Editor(QWidget):
         self.layer_actions()
         self.busy = False
 
+    def shortcuts(self):
+        if not self.layers:
+            return "也可以把文件拖入窗口"
+        if not self.export.isEnabled():
+            return self.project_hint
+        return self.image_hint + "     ·     " + self.project_hint
+
     def layer_actions(self):
         self.deletebtn.setVisible(len(self.layers) > 1)
         self.raisebtn.setVisible(len(self.layers) > 1)
@@ -591,6 +606,8 @@ class Editor(QWidget):
         visible = any(layer.visible and layer.opacity for layer in self.layers)
         self.export.setEnabled(visible)
         self.export.setText("保存图片" if visible else "没有可见图层")
+        if self.host.stack.currentWidget() is self:
+            self.host.idle.setText(self.shortcuts())
         self.project_save.refresh()
 
     def toggle(self, item):

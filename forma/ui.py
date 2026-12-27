@@ -1753,7 +1753,7 @@ class Window(QMainWindow):
         self.idle.setText(
             [
                 "Ctrl + O  添加文件     ·     Ctrl + S  保存副本",
-                "Ctrl + Z  撤销     ·     Ctrl + Y  重做     ·     Ctrl + S  保存",
+                self.editor.shortcuts(),
                 "Ctrl + R  旋转     ·     Ctrl + Z  撤销     ·     Ctrl + S  保存",
                 "Ctrl + O  添加文档     ·     Ctrl + S  保存副本",
                 "按住 Ctrl 或 Shift 可选择多项",
