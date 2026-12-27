@@ -155,6 +155,7 @@ def test_exported_sheet_series_can_be_checked_in_one_read_only_dialog(win, app, 
         wait_for(app, lambda: table.rowCount() == 2)
         assert dialog.files.count() == 3 and paths[0].name in dialog.files.currentText()
         assert not dialog.previous.isEnabled() and dialog.next.isEnabled()
+        assert "2 行" in dialog.grid.status.text() and "3 列" in dialog.grid.status.text()
         assert table.item(1, 1).text() == '带"引号",逗号\n和换行'
         table.setFocus()
         QTest.keyClick(table, Qt.Key_PageDown, Qt.ControlModifier)
@@ -184,9 +185,13 @@ def test_csv_series_recovers_missing_and_changed_files_without_stale_contents(wi
     win.tasks.table.selectRow(0)
 
     def inspect(dialog):
+        dialog.resize(360, 548)
         table = dialog.grid.table
         wait_for(app, dialog.retry.isVisible)
         assert "已移动" in dialog.status.text() and not dialog.toggle.isEnabled()
+        assert not dialog.separator.isVisible() and not dialog.toggle.isVisible()
+        assert dialog.previous.mapTo(dialog, dialog.previous.rect().topLeft()).y() <= 72
+        assert dialog.retry.mapTo(dialog, dialog.retry.rect().topLeft()).y() < dialog.height() * 0.8
         dialog.files.setCurrentIndex(1)
         wait_for(app, lambda: table.rowCount() == 2)
         assert table.item(1, 1).text() == "original"
@@ -196,6 +201,7 @@ def test_csv_series_recovers_missing_and_changed_files_without_stale_contents(wi
         wait_for(app, dialog.raw.isVisible)
         assert "broken" in dialog.raw.toPlainText() and "原文" in dialog.status.text()
         assert not dialog.grid.isVisible() and not dialog.toggle.isEnabled()
+        assert dialog.separator.isVisible() and not dialog.toggle.isVisible()
         dialog.previous.click()
         wait_for(app, dialog.retry.isVisible)
         assert "已变更" in dialog.status.text() and not dialog.raw.toPlainText()
