@@ -1,6 +1,7 @@
 """Forma desktop shell and serial task queue."""
 
 import json
+import stat
 import sys
 import tempfile
 import time
@@ -39,6 +40,7 @@ from .core import (
     DATA,
     ENGINES,
     IMAGE,
+    MAX_PACK_FILES,
     RASTER,
     TESS,
     choices,
@@ -1255,22 +1257,23 @@ class Tasks(QWidget):
 
     def pack(self):
         paths = [p for i in self.selected() for p in self.rows[i].get("paths", [])]
-        files = [p for p in paths if Path(p).is_file()]
-        if not files:
+        items = []
+        for p in paths:
+            try:
+                info = Path(p).stat()
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                items.append({"path": p, "bytes": info.st_size, "mtime": info.st_mtime_ns})
+        if not items:
             return warn(self, "结果文件已不存在")
-        if len(files) < len(paths) and not self.host.confirm(
-            f"{len(paths) - len(files)} 个文件已移动或不存在，只打包剩下的 {len(files)} 个文件吗？"
+        if len(items) > MAX_PACK_FILES:
+            return self.host.message(f"每个压缩包最多 {MAX_PACK_FILES} 个文件，请分批选择。")
+        if len(items) < len(paths) and not self.host.confirm(
+            f"{len(paths) - len(items)} 个文件已移动或不存在，只打包剩下的 {len(items)} 个文件吗？"
         ):
             return
-        self.host.submit_dialog(
-            [
-                {"path": p, "bytes": Path(p).stat().st_size, "mtime": Path(p).stat().st_mtime_ns}
-                for p in files
-            ],
-            "pack",
-            {},
-            "Forma-结果",
-        )
+        self.host.submit_dialog(items, "pack", {}, "Forma-结果")
 
 
 class Window(QMainWindow):

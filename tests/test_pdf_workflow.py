@@ -1,5 +1,7 @@
 """PDF workspace, worker and output checks using local sample documents."""
 
+import zipfile
+
 import pymupdf as fitz
 import pytest
 from PySide6.QtCore import QTimer
@@ -70,6 +72,20 @@ def test_thumbnail_limit_is_shared_by_all_files_including_existing_pages(tmp_pat
         run(dict(paths=paths, target="probe", options={"view": "pdf", "remaining": 3}))
     result = run(dict(paths=paths, target="probe", options={"view": "pdf", "remaining": 4}))
     assert set(result["previews"]) == {"0-0", "0-1", "1-0", "1-1"}
+
+
+def test_archive_accepts_more_than_500_results_and_resolves_duplicate_names(tmp_path):
+    path = document(tmp_path, "表单-0001", ["A"])
+    other = document(tmp_path, "表单-0001 (2)", ["B"])
+    paths = [path, other] + [path] * 499
+    result = run(dict(paths=paths, target="pack", name="材料", folder=str(tmp_path)))
+    with zipfile.ZipFile(result["paths"][0]) as archive:
+        assert len(archive.namelist()) == 501
+        assert archive.read(other.name) == other.read_bytes()
+        assert archive.read("表单-0001 (501).pdf") == path.read_bytes()
+        assert archive.testzip() is None
+    with pytest.raises(ValueError, match="500 个文件"):
+        run(dict(paths=paths, target="probe"))
 
 
 def test_overflowing_append_keeps_previous_workspace(win, app, tmp_path):

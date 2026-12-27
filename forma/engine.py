@@ -6,7 +6,18 @@ import zipfile
 from contextlib import ExitStack
 from pathlib import Path
 
-from .core import DOCS, IMAGE, MAX_OUTPUT, MAX_WORKSPACE_PAGES, choices, detect, local, require, safe_name
+from .core import (
+    DOCS,
+    IMAGE,
+    MAX_OUTPUT,
+    MAX_PACK_FILES,
+    MAX_WORKSPACE_PAGES,
+    choices,
+    detect,
+    local,
+    require,
+    safe_name,
+)
 
 
 def source_info(path, kind):
@@ -185,10 +196,11 @@ def probe(paths, opts, work, progress):
 
 
 def execute(job, work, progress=lambda n: None):
-    paths = [local(p) for p in job["paths"]]
-    require(0 < len(paths) <= 500, "每次处理 1 到 500 个文件")
-    o = job.get("options", {})
     target = job["target"]
+    limit = MAX_PACK_FILES if target == "pack" else 500
+    require(0 < len(job["paths"]) <= limit, f"每次处理 1 到 {limit} 个文件")
+    paths = [local(p) for p in job["paths"]]
+    o = job.get("options", {})
     if job.get("mtimes"):
         require([p.stat().st_mtime_ns for p in paths] == job["mtimes"], "源文件已变更，请重新导入")
     if target == "probe":
@@ -218,14 +230,17 @@ def execute(job, work, progress=lambda n: None):
             progress(95 * (index + 1) // len(paths))
     elif target == "pack":
         used = set()
+        counters = {}
         with zipfile.ZipFile(out("zip"), "w", compression=zipfile.ZIP_DEFLATED, compresslevel=2) as z:
             for i, p in enumerate(paths):
                 name = safe_name(p.name)
-                j = 1
-                while name.lower() in used:
+                key = name.casefold()
+                j = counters.get(key, 1)
+                while name.casefold() in used:
                     j += 1
                     name = f"{p.stem} ({j}){p.suffix}"
-                used.add(name.lower())
+                counters[key] = j
+                used.add(name.casefold())
                 z.write(p, name)
                 progress(int(95 * (i + 1) / len(paths)))
     else:

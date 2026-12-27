@@ -78,6 +78,7 @@ MAX_SIZE = 512 * 1024**2
 MAX_PIXELS = 60_000_000
 MAX_PAGES = 2000
 MAX_WORKSPACE_PAGES = 500
+MAX_PACK_FILES = MAX_PAGES  # One ZIP can contain a complete page-by-page export.
 MAX_OUTPUT = 2 * 1024**3
 
 
