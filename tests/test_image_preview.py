@@ -4,9 +4,12 @@ import pytest
 from PIL import Image
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QInputDialog
 
+from forma.jobs import run
 from test_pdf_preview import inspect_preview
-from test_ui import app as app, win as win
+from test_tiff import scans
+from test_ui import app as app, saved_files, wait_for, win as win
 
 
 def test_single_image_preview_fits_a_narrow_window_and_reports_original_pixels(win, app, tmp_path):
@@ -32,6 +35,49 @@ def test_single_image_preview_fits_a_narrow_window_and_reports_original_pixels(w
 
     inspect_preview(win, src, inspect)
     assert src.read_bytes() == original
+
+
+def test_image_series_probe_rejects_replaced_files_and_missing_results(tmp_path):
+    path = tmp_path / "第一页.png"
+    job = dict(paths=[path], target="probe", options=dict(view="preview", image_only=True))
+    with pytest.raises(ValueError, match="已移动或不存在"):
+        run(job)
+    path.write_bytes(b"%PDF-1.7\n")
+    with pytest.raises(ValueError, match="不是图片"):
+        run(job)
+
+
+def test_history_previews_numbered_pngs_in_order_and_skips_a_moved_file(win, app, tmp_path, monkeypatch):
+    src = scans(tmp_path)
+    home = win.home
+    home.open([str(src)])
+    home.target.setCurrentIndex(home.outputs.index("frames"))
+    home.folder.setText(str(tmp_path))
+    paths = saved_files(win, app, home.start)
+    paths[1].rename(tmp_path / "移走.png")
+    win.goto(4)
+    win.tasks.table.selectRow(0)
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *args: ("", False))
+
+    def inspect(dialog):
+        wait_for(app, dialog.sheet.isVisible)
+        assert dialog.sheet.page.toImage().pixelColor(10, 10).name() == "#ff0000"
+        assert not dialog.previous.isEnabled() and dialog.next.isEnabled()
+        assert dialog.files.count() == 3 and paths[0].name in dialog.files.currentText()
+        dialog.next.click()
+        assert not dialog.sheet.isVisible()
+        wait_for(app, lambda: "已移动或不存在" in dialog.status.text())
+        assert dialog.previous.isEnabled() and dialog.next.isEnabled()
+        QTest.keyClick(dialog, Qt.Key_PageDown)
+        wait_for(app, dialog.sheet.isVisible)
+        assert dialog.sheet.page.toImage().pixelColor(10, 10).name() == "#0000ff"
+        assert not dialog.next.isEnabled() and dialog.position.value() == 3
+        assert paths[-1].name in dialog.windowTitle()
+        dialog.files.setCurrentIndex(0)
+        wait_for(app, dialog.sheet.isVisible)
+        assert dialog.position.value() == 1 and dialog.sheet.page.height() == 80
+
+    inspect_preview(win, paths[0], inspect, from_history=True)
 
 
 @pytest.mark.parametrize("ext,warning", [("gif", "仅预览首帧"), ("tif", "仅预览第一页")])

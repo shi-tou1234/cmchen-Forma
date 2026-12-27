@@ -101,6 +101,8 @@ def probe(paths, opts, work, progress):
             k = detect(path)
             if opts.get("pdf_only"):
                 require(k == "pdf", "此文件已不是 PDF，请检查所在目录。")
+            if opts.get("image_only"):
+                require(k in IMAGE, "此文件已不是图片，请检查所在目录。")
             item = source_info(path, k)
             if not mode and k == "pdf":
                 import pymupdf
@@ -221,6 +223,8 @@ def execute(job, work, progress=lambda n: None):
     require(0 < len(job["paths"]) <= limit, f"每次处理 1 到 {limit} 个文件")
     paths = [local(p) for p in job["paths"]]
     o = job.get("options", {})
+    if target == "probe" and o.get("image_only"):
+        require(all(p.is_file() for p in paths), "图片已移动或不存在，请检查所在目录。")
     if job.get("mtimes"):
         require([p.stat().st_mtime_ns for p in paths] == job["mtimes"], "源文件已变更，请重新导入")
     if target == "probe":

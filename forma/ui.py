@@ -76,6 +76,7 @@ from .widgets import (
     open_folder,
     panel,
     preview,
+    preview_images,
     probe,
     row,
     scroll,
@@ -1287,6 +1288,8 @@ class Tasks(QWidget):
             return
         paths = r["paths"]
         path = paths[0]
+        if len(paths) > 1 and all(Path(p).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") for p in paths):
+            return preview_images(self, series=paths)
         series = paths if r.get("split") else ()
         if len(paths) > 1 and (not series or not Path(path).is_file()):
             name, ok = QInputDialog.getItem(self, "预览", "选择文件", [Path(p).name for p in paths], 0, False)

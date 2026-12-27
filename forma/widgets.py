@@ -516,6 +516,14 @@ def probe(parent, paths, view="", **opts):
     return task.result
 
 
+def preview_images(parent, data=None, *, series=()):
+    from .imagepreview import ImagePreview
+
+    dialog = ImagePreview(parent, data, series=series)
+    dialog.exec()
+    dialog.deleteLater()
+
+
 def preview(parent, path, pw="", *, series=()):
     from .core import IMAGE
 
@@ -535,12 +543,7 @@ def preview(parent, path, pw="", *, series=()):
         dialog.deleteLater()
         return
     if kind in IMAGE:
-        from .imagepreview import ImagePreview
-
-        dialog = ImagePreview(parent, data)
-        dialog.exec()
-        dialog.deleteLater()
-        return
+        return preview_images(parent, data)
     dialog = QDialog(parent)
     dialog.setWindowTitle("结果预览  ·  " + Path(path).name)
     lay = box(dialog, m=15)
