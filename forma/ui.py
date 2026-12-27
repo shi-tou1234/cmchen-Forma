@@ -712,7 +712,7 @@ class Convert(QWidget):
         default = self.intent or (self.whole_target if len(active) == len(self.items) else None) or previous
         if self.intent == "compress" and all(k in IMAGE for k in kinds):
             default = "webp" if any(i.get("alpha") for i in active) else "jpg"
-            if any(i.get("animated") for i in active):
+            if any(i.get("animated") and i["kind"] != "tiff" for i in active):
                 default = "gif"
             self.quality.setValue(78)
         elif default not in self.outputs:
@@ -819,7 +819,10 @@ class Convert(QWidget):
             )
         if imgs and t in ("jpg", "bmp") and any(i.get("alpha") for i in active):
             warnings.append("透明区域会变白，选 PNG 可保留透明背景。")
-        if any(i.get("animated") and not (i["kind"] == "gif" and t in ("frames", "gif")) for i in active):
+        animated = {i["kind"] for i in active if i.get("animated")}
+        if t != "frames" and "tiff" in animated:
+            warnings.append("多页 TIFF 只取第一页。可单独选择 TIFF 逐页导出 PNG。")
+        if animated - {"tiff"} - ({"gif"} if t in ("frames", "gif") else set()):
             warnings.append("多帧图片只会保留第一帧。")
         if self.password.isHidden():
             self.password.clear()

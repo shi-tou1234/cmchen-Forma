@@ -123,6 +123,12 @@ def probe(paths, opts, work, progress):
                     item["dims"] = list(header.size)
                     item["alpha"] = "A" in header.getbands() or "transparency" in header.info
                     item["animated"] = bool(getattr(header, "is_animated", False))
+                    if not mode and k == "tiff" and item["animated"]:
+                        from .images import tiff_count
+
+                        count = tiff_count(header)
+                        if count <= MAX_PAGES:
+                            item["count"] = count
             if cover and (item.get("dims") or k == "svg"):
                 save_cover(work, path, k)
             if mode == "compare" and k in IMAGE:

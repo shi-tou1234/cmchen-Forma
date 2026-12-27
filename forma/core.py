@@ -61,6 +61,8 @@ LABEL = {
 
 def destination(k, kinds):
     group = set(kinds)
+    if k == "frames" and "tiff" in group:
+        return "每页转成 PNG 图片" if group == {"tiff"} else "每页或每帧转成 PNG 图片"
     if group == {"pdf"}:
         return {
             "pdf": "另存为 PDF",
@@ -198,7 +200,7 @@ def renderer(kind, engine="auto"):
 
 def targets(k, engine="auto"):
     if k in IMAGE:
-        return RASTER + ["pdf"] + (["frames"] if k == "gif" else [])
+        return RASTER + ["pdf"] + (["frames"] if k in ("gif", "tiff") else [])
     if k == "pdf":
         return PDFOUT.copy()
     if k in DOCS:

@@ -1,0 +1,60 @@
+"""Round trips for scanned pages in a single local TIFF."""
+
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from forma.core import MAX_PAGES, choices, destination
+from forma.jobs import run
+from test_ui import app as app, saved_files, win as win
+
+
+def scans(folder, name="扫描件", colors=("red", "green", "blue")):
+    path = folder / (name + ".tif")
+    pages = [Image.new("RGB", (120, 80 + i * 20), color) for i, color in enumerate(colors)]
+    pages[0].save(path, save_all=True, append_images=pages[1:], compression="tiff_deflate")
+    return path
+
+
+def test_convert_each_tiff_page_to_numbered_png_or_only_the_first(tmp_path):
+    src = scans(tmp_path)
+    original = src.read_bytes()
+    info = run(dict(paths=[src], target="probe"))["items"][0]
+    assert info["kind"] == "tiff" and info["count"] == 3 and info["dims"] == [120, 80]
+    assert "frames" in choices(["tiff"]) and "frames" not in choices(["tiff", "jpg"])
+    assert destination("frames", ["tiff"]) == "每页转成 PNG 图片"
+    job = dict(paths=[src], name="材料", folder=str(tmp_path), options={"width": 60})
+    pngs = [Path(p) for p in run(dict(job, target="frames"))["paths"]]
+    assert [p.name for p in pngs] == [f"材料-{n:04}.png" for n in range(1, 4)]
+    for i, path in enumerate(pngs):
+        with Image.open(path) as frame:
+            assert frame.size == (60, 40 + i * 10)
+            assert frame.getpixel((0, 0))[:3] == [(255, 0, 0), (0, 128, 0), (0, 0, 255)][i]
+    (single,) = run(dict(job, target="png"))["paths"]
+    with Image.open(single) as first:
+        assert first.size == (60, 40) and first.getpixel((0, 0))[:3] == (255, 0, 0)
+    assert src.read_bytes() == original
+
+
+def test_per_page_conversion_limit_does_not_publish_a_partial_scan(tmp_path):
+    src = tmp_path / "过长.tif"
+    frame = Image.new("1", (2, 3))
+    frame.save(src, save_all=True, append_images=[frame] * MAX_PAGES)
+    with pytest.raises(ValueError, match="2000 页"):
+        run(dict(paths=[src], target="frames", folder=str(tmp_path), name="拆页"))
+    assert list(tmp_path.iterdir()) == [src]
+
+
+def test_tiff_choices_show_page_count_and_warn_about_a_single_page(win, app, tmp_path):
+    home = win.home
+    src = scans(tmp_path)
+    home.open([str(src)])
+    assert "3 页" in home.file_desc.text()
+    home.target.setCurrentIndex(home.outputs.index("png"))
+    assert "只取第一页" in home.hint.text()
+    home.target.setCurrentIndex(home.outputs.index("frames"))
+    assert home.hint.isHidden()
+    home.folder.setText(str(tmp_path))
+    outputs = saved_files(win, app, home.start)
+    assert [p.name for p in outputs] == [f"扫描件-{n:04}.png" for n in range(1, 4)]
