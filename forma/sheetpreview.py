@@ -30,7 +30,7 @@ class SheetPreview(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.table.setWordWrap(False)
-        self.table.verticalHeader().setDefaultSectionSize(36)
+        self.table.verticalHeader().setDefaultSectionSize(32)
         self.table.currentCellChanged.connect(self.current)
         layout.addWidget(self.table, 1)
         self.value = Elided()
@@ -124,9 +124,11 @@ class SheetPreview(QWidget):
         for r, cells in enumerate(rows):
             for c, text in enumerate(cells):
                 self.table.setItem(r, c, QTableWidgetItem(text))
+        self.table.horizontalHeader().setStretchLastSection(False)
         self.table.resizeColumnsToContents()
         for i in range(columns):
-            self.table.setColumnWidth(i, max(78, min(220, self.table.columnWidth(i))))
+            self.table.setColumnWidth(i, max(64, min(220, self.table.columnWidth(i))))
+        self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setCurrentCell(0, 0)
         self.table.scrollToTop()
         self.table.horizontalScrollBar().setValue(0)
@@ -149,5 +151,7 @@ class SheetPreview(QWidget):
             return
         item = self.table.item(r, c)
         text = item.text() if item else ""
-        self.value.setText(f"{ascii_uppercase[c]}{r + 1}  ·  {text or '空白'}")
-        self.value.setToolTip(f"<qt>{escape(text)}</qt>" if text else "")
+        lines = text.splitlines()
+        self.value.setText(f"{ascii_uppercase[c]}{r + 1}  ·  " + (" ↵ ".join(lines) if text else "空白"))
+        tip = "<br>".join(map(escape, lines))
+        self.value.setToolTip(f"<qt>{tip}</qt>" if tip else "")

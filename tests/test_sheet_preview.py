@@ -124,6 +124,7 @@ def test_browsing_all_tabs_in_a_narrow_window_does_not_change_csv_export(win, ap
     wait_for(app, lambda: display.table.rowCount() == 3)
     assert "0009" == display.table.item(1, 0).text()
     assert win.width() == 360 and display.table.width() <= view.size().width()
+    assert display.table.viewport().height() >= 3 * display.table.rowHeight(0)
     assert view.sheets.options() == {"csv_sheets": "all"} and "3 份 CSV" in view.review.text()
     view.work.select(1)
     assert len(saved_files(win, app, view.start)) == 3
@@ -165,3 +166,48 @@ def test_view_cancels_a_pending_read_when_the_workbook_leaves_the_card(win, app,
     second = display.worker
     assert win.close() and not second.isRunning() and second.stop.is_set()
     assert display.worker is None and display.source is None
+
+
+def test_compact_grid_handles_multi_line_values_and_reports_bounded_data(win, app, tmp_path):
+    src = tmp_path / "wide.xlsx"
+    book = Workbook()
+    book.active.append(["<b>按字面显示</b>\n第二行", "内容" * 160] + list(range(26)))
+    for i in range(101):
+        book.active.append([i])
+    book.save(src)
+    win.set_motion(True)
+    win.dark.setCurrentIndex(1)
+    win.resize(360, 600)
+    view = win.home
+    select_csv(view, src)
+    view.work.select(0)
+    view.sample_btn.click()
+    display = view.sample
+    grid = display.table
+    wait_for(app, lambda: grid.rowCount() == 100)
+    assert grid.columnCount() == 26 and grid.horizontalHeaderItem(25).text() == "Z"
+    assert "第二行" in display.value.text() and "\n" not in display.value.text()
+    assert "<b>" not in display.value.toolTip() and "&lt;b&gt;" in display.value.toolTip()
+    assert all(s in display.status.text() for s in ("100 行", "A 至 Z", "160 字符"))
+    assert grid.viewport().height() >= 3 * grid.rowHeight(0)
+    assert not view.file_desc.isVisible()
+    view.sample_btn.click()
+    assert view.file_desc.isVisible() and view.cover.isVisible()
+
+
+def test_short_six_column_table_fits_without_panning_past_its_id_column(win, app, tmp_path):
+    src = tmp_path / "tracking.xlsx"
+    book = Workbook()
+    book.active.append(["材料编号", "类别", "提交日期", "份数", "状态", "备注"])
+    for i in range(18):
+        book.active.append([f"03-{i:03}", "接收单", "2026-12-06", 3, "已归档", "核对, 并随附清单"])
+    book.save(src)
+    win.resize(1160, 760)
+    view = win.home
+    select_csv(view, src)
+    view.sample_btn.click()
+    grid = view.sample.table
+    wait_for(app, lambda: grid.rowCount() == 19)
+    grid.setCurrentCell(5, 5)
+    app.processEvents()
+    assert grid.horizontalScrollBar().maximum() == 0 and grid.columnViewportPosition(0) == 0

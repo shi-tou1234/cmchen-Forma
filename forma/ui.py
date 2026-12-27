@@ -974,6 +974,9 @@ class Convert(QWidget):
         show = self.sample_btn.isChecked()
         self.sample_btn.setText("收起数据" if show else "查看数据")
         self.cover.setVisible(not show)
+        self.file_desc.setVisible(not show)
+        margin = 12 if show else 19
+        self.card.layout().setContentsMargins(margin, margin, margin, margin)
         if show:
             self.sample.select(self.items[0], self.sheets.picker.currentData() or 1)
         else:
