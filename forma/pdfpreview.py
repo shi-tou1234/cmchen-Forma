@@ -5,13 +5,14 @@ from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtGui import QColor, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QComboBox,
     QLineEdit,
     QPlainTextEdit,
     QSplitter,
     QTextEdit,
+    QWidget,
 )
 
 from .resultpreview import ResultPreview
@@ -19,11 +20,10 @@ from .widgets import box, btn, combo, focus_input, lbl, open_folder, row, spin
 
 
 class PDFPreview(ResultPreview):
-    def __init__(self, parent, data, *, series=()):
+    def __init__(self, parent, path, pw, *, series=()):
         super().__init__(parent, series)
-        item = data["items"][0]
-        self.path = item["path"]
-        self.pw = data["pw"]
+        self.path = path
+        self.pw = pw
         self.term = ""
         self.matches = []
         self.setWindowTitle("结果预览  ·  " + Path(self.path).name)
@@ -68,7 +68,7 @@ class PDFPreview(ResultPreview):
         self.text_btn.setCheckable(True)
         self.text_btn.setToolTip("对照本页画面核对文字，可选中复制。识别结果可能有误。")
         layout.addWidget(row(self.query, self.find_btn, self.text_btn))
-        self.page = spin(1, item["count"], "", 1)
+        self.page = spin(1, 1, "", 1)
         self.page.setAccessibleName("预览页码")
         self.page.setToolTip("Ctrl + G 输入页码，按回车跳转")
         self.page.setMinimumWidth(76)
@@ -88,20 +88,32 @@ class PDFPreview(ResultPreview):
         self.text_limit = lbl("本页文字只显示前 3 万字符。", "muted", True)
         self.text_limit.hide()
         layout.addWidget(self.text_limit)
+        self.feedback = QWidget()
+        feedback = box(self.feedback)
+        feedback.addStretch()
+        self.problem = lbl("", "h2", True)
+        self.problem.setAlignment(Qt.AlignCenter)
+        feedback.addWidget(self.problem)
         self.status = lbl("", "muted", True)
         self.previous_match = btn("上一匹配页", lambda: self.jump(-1), "link")
         self.next_match = btn("下一匹配页", lambda: self.jump(1), "link")
-        layout.addWidget(row(self.status, None, self.previous_match, self.next_match, g=4))
+        search = row(self.status, self.previous_match, self.next_match, g=4)
+        search.layout().setStretch(0, 1)
+        feedback.addWidget(search)
+        self.retry = btn("重新读取", self.reload)
+        self.retry.setToolTip("F5 读取原路径当前的 PDF")
+        feedback.addWidget(self.retry, 0, Qt.AlignCenter)
+        feedback.addStretch()
+        layout.addWidget(self.feedback)
+        QShortcut(QKeySequence("F5"), self.retry, activated=self.retry.click)
         self.fit = btn("适应", lambda: self.sheet.scale(0))
-        layout.addWidget(
-            row(
-                btn("−", lambda: self.sheet.scale(0.8)),
-                self.fit,
-                btn("＋", lambda: self.sheet.scale(1.25)),
-                None,
-                btn("打开所在目录", lambda: open_folder(self.path), "link"),
-            )
+        self.zoom = row(
+            btn("−", lambda: self.sheet.scale(0.8)),
+            self.fit,
+            btn("＋", lambda: self.sheet.scale(1.25)),
         )
+        folder = btn("打开所在目录", lambda: open_folder(self.path), "link")
+        layout.addWidget(row(self.zoom, None, folder))
         for key, fn in [
             ("Ctrl+F", lambda: focus_input(self.query)),
             ("F3", lambda: self.jump(1)),
@@ -110,7 +122,7 @@ class PDFPreview(ResultPreview):
             QShortcut(QKeySequence(key), self, activated=fn)
         self.page.valueChanged.connect(self.request)
         self.setup_navigation(self.page)
-        self.display(data)
+        self.set_feedback(False)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -191,12 +203,30 @@ class PDFPreview(ResultPreview):
     def change_file(self, index):
         self.path = self.series[index]
         self.setWindowTitle("结果预览  ·  " + Path(self.path).name)
-        self.matches = None if self.term else []
+        self.open_file()
+
+    def reload(self):
+        # Only an explicit retry may accept replacement contents.
+        self.mtimes.pop(self.path, None)
+        self.open_file()
+
+    def reset_file(self):
+        self.clear_text()
+        self.sheet.hide()
+        self.sheet.page = QPixmap()
+        self.matches = []
         self.set_bookmarks([])
         self.need_bookmarks = True
         with QSignalBlocker(self.page):
             self.page.setMaximum(1)
             self.page.setEnabled(False)
+        self.total.clear()
+
+    def open_file(self):
+        self.reset_file()
+        self.set_feedback(False)
+        if self.term:
+            self.matches = None
         self.total.setText("/ … 页")
         self.request()
 
@@ -250,6 +280,9 @@ class PDFPreview(ResultPreview):
         self.previous_match.setVisible(can_jump)
 
     def request(self):
+        if self.failed:
+            return
+        self.zoom.setEnabled(False)
         self.navigation()
         if self.text_btn.isChecked():
             self.clear_text()
@@ -268,13 +301,30 @@ class PDFPreview(ResultPreview):
             find=self.matches is None,
         )
 
+    def set_feedback(self, failed):
+        self.failed = failed
+        self.splitter.setVisible(not failed)
+        self.layout().setStretchFactor(self.feedback, int(failed))
+        self.problem.setVisible(failed)
+        self.retry.setVisible(failed)
+        self.query.setEnabled(not failed)
+        self.find_btn.setEnabled(not failed and bool(self.query.text().strip()))
+        self.text_btn.setEnabled(not failed)
+        self.zoom.setEnabled(not failed)
+        self.status.setAlignment(Qt.AlignCenter if failed else Qt.AlignLeft | Qt.AlignVCenter)
+
     def load_error(self, message):
+        self.reset_file()
+        self.set_feedback(True)
+        self.navigation()
+        title = f"第 {self.files.currentIndex() + 1} 份" if self.series else "这份 PDF"
+        self.problem.setText(title + "暂时无法预览")
+        if "已变更" in message:
+            message = "PDF 已变更。重新读取将显示原位置的新文件。"
         super().load_error(message)
-        self.set_bookmarks([])
-        self.need_bookmarks = True
-        self.transcript.setPlaceholderText("未读取到本页文字。")
 
     def display(self, result):
+        self.zoom.setEnabled(True)
         info = result["items"][0]
         if "bookmarks" in info:
             self.set_bookmarks(info["bookmarks"], info.get("bookmarks_truncated", False))

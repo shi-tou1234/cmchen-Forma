@@ -1301,12 +1301,12 @@ class Tasks(QWidget):
         if len(paths) > 1 and all(p.lower().endswith((".png", ".jpg", ".jpeg", ".webp")) for p in paths):
             return preview_images(self, series=paths)
         series = paths if r.get("split") else ()
-        if len(paths) > 1 and (not series or not Path(path).is_file()):
+        if len(paths) > 1 and not series:
             name, ok = QInputDialog.getItem(self, "预览", "选择文件", [Path(p).name for p in paths], 0, False)
             if not ok:
                 return
             path = next(p for p in paths if Path(p).name == name)
-        if not Path(path).exists():
+        if not Path(path).exists() and Path(path).suffix.lower() != ".pdf":
             return warn(self, "文件已移动或不存在")
         preview(self, path, r.get("job", {}).get("options", {}).get("newpw", ""), series=series)
 

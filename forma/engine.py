@@ -228,6 +228,8 @@ def execute(job, work, progress=lambda n: None):
     require(0 < len(job["paths"]) <= limit, f"每次处理 1 到 {limit} 个文件")
     paths = [local(p) for p in job["paths"]]
     o = job.get("options", {})
+    if target == "probe" and o.get("pdf_only"):
+        require(all(p.is_file() for p in paths), "PDF 已移动或不存在，请检查所在目录。")
     if target == "probe" and o.get("image_only"):
         require(all(p.is_file() for p in paths), "图片已移动或不存在，请检查所在目录。")
     if job.get("mtimes"):

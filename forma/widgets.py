@@ -475,7 +475,7 @@ class Worker(QThread):
             self.error = str(e) or type(e).__name__
 
 
-def probe(parent, paths, view="", **opts):
+def probe(parent, paths, view="", *, on_error=None, **opts):
     task = Worker(dict(target="probe", paths=list(map(str, paths)), options=dict(view=view, **opts)), 180)
     dialog = QProgressDialog("正在本机读取文件…", "取消", 0, 100, parent)
     dialog.setWindowTitle("Forma")
@@ -500,7 +500,9 @@ def probe(parent, paths, view="", **opts):
     dialog.hide()
     dialog.deleteLater()
     if task.error:
-        if "PDF 需要正确的打开密码" in task.error and not task.stop.is_set():
+        if task.stop.is_set():
+            return None
+        if "PDF 需要正确的打开密码" in task.error:
             from PySide6.QtWidgets import QInputDialog, QLineEdit
 
             password, ok = QInputDialog.getText(
@@ -508,9 +510,12 @@ def probe(parent, paths, view="", **opts):
             )
             if ok and password:
                 opts["pw"] = password
-                return probe(parent, paths, view, **opts)
-        elif not task.stop.is_set():
-            warn(parent, task.error)
+                return probe(parent, paths, view, on_error=on_error, **opts)
+        else:
+            if on_error:
+                on_error(task.error)
+            else:
+                warn(parent, task.error)
         return None
     task.result["pw"] = opts.get("pw", "")
     return task.result
@@ -527,19 +532,25 @@ def preview_images(parent, data=None, *, series=()):
 def preview(parent, path, pw="", *, series=()):
     from .core import IMAGE
 
+    pdf_only = bool(series) or Path(path).suffix.lower() == ".pdf"
+    issues = []
     if Path(path).suffix.lower() == ".zip":
         return open_folder(path)
     data = probe(
-        parent, [path], "preview", pw=pw, pdf_only=bool(series),
+        parent, [path], "preview", pw=pw, pdf_only=pdf_only, on_error=issues.append if pdf_only else None,
         include_bookmarks=True, engine=getattr(parent.window(), "engine", "auto"),
     )
-    if not data:
+    if not data and not issues:
         return
-    kind = data["items"][0]["kind"]
+    kind = "pdf" if issues else data["items"][0]["kind"]
     if kind == "pdf":
         from .pdfpreview import PDFPreview
 
-        dialog = PDFPreview(parent, data, series=series)
+        dialog = PDFPreview(parent, str(path), data["pw"] if data else pw, series=series)
+        if issues:
+            dialog.load_error(issues[0])
+        else:
+            dialog.display(data)
         dialog.exec()
         dialog.deleteLater()
         return
