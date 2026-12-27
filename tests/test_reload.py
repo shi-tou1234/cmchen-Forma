@@ -175,3 +175,60 @@ def test_changing_type_recomputes_destinations_and_undo_retires_the_success_noti
     page.restore.click()
     assert page.items == [image] and page.target.currentData() == "ico"
     assert "已更新" not in win.notice_label.text()
+
+
+def test_reimport_updates_the_preview_and_new_export_without_retargeting_an_older_job(
+    win, app, tmp_path, monkeypatch,
+):
+    from openpyxl import load_workbook
+
+    from test_ui import wait_for
+
+    path = tmp_path / "领用.csv"
+    path.write_bytes(b"code,total\n0103,12\n")
+    win.home.loaded(read(path))
+    win.goto(3)
+    page = win.docs
+    page.loaded(read(path))
+    page.target.setCurrentIndex(page.outputs.index("xlsx"))
+    page.folder.setText(str(tmp_path))
+    page.name.setText("汇总")
+    sample = page.sample
+    page.sample_btn.click()
+
+    def ready():
+        return not sample.worker and not sample.delay.isActive()
+
+    wait_for(app, ready)
+    assert sample.table.item(1, 1).text() == "12"
+    old = tmp_path / "汇总.xlsx"
+    old.write_bytes(b"earlier export")
+    updated = b"code,total\n0103,240\n"
+    with monkeypatch.context() as paused:
+        paused.setattr(win.tasks, "next", lambda: None)
+        page.start.click()
+        (first,) = win.tasks.rows
+        replace_preserving_time(path, updated)
+        win.import_paths([str(path)], "doc")
+        wait_for(app, lambda: win.reader is None)
+        assert sample.table.item(1, 1).text() == "12"
+        win.notice_extra.click()
+        wait_for(app, ready)
+        assert sample.table.item(1, 1).text() == "240" and page.name.text() == "汇总"
+        page.start.click()
+        assert len(win.tasks.rows) == 2 and win.tasks.rows[0] is first
+        newest = win.tasks.rows[1]
+        assert first["job"]["sizes"] == [win.home.items[0]["bytes"]] != newest["job"]["sizes"]
+        assert newest["job"]["sizes"] == [len(updated)] and page is win.stack.currentWidget()
+
+    win.tasks.next()
+    wait_for(app, lambda: newest["state"] in ("已完成", "失败"))
+    assert first["state"] == "失败" and "已变更" in first["note"] and not first.get("paths")
+    assert newest["state"] == "已完成" and newest["paths"] == [str(tmp_path / "汇总 (2).xlsx")]
+    book = load_workbook(newest["paths"][0], read_only=True)
+    try:
+        assert list(book.active.values) == [("code", "total"), ("0103", "240")]
+    finally:
+        book.close()
+    assert old.read_bytes() == b"earlier export" and path.read_bytes() == updated
+    assert len(list(tmp_path.glob("*.xlsx"))) == 2
