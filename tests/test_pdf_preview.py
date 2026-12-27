@@ -1,12 +1,14 @@
 """Read the published PDF through the same preview opened from task history."""
 
 import pymupdf as fitz
-from PySide6.QtCore import QTimer, Qt
+import pytest
+from PySide6.QtCore import QSettings, QTimer, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QInputDialog
 
+from forma.jobs import run
 from forma.widgets import preview
-from test_ui import app as app, wait_for, win as win
+from test_ui import app as app, saved_files, wait_for, win as win
 
 
 def sample(folder, password=""):
@@ -21,7 +23,7 @@ def sample(folder, password=""):
     return src
 
 
-def inspect_preview(win, path, inspect, password=""):
+def inspect_preview(win, path, inspect, password="", *, from_history=False):
     results = []
     timer = QTimer()
 
@@ -40,7 +42,10 @@ def inspect_preview(win, path, inspect, password=""):
 
     timer.timeout.connect(poll)
     timer.start(30)
-    preview(win, str(path), password)
+    if from_history:
+        win.tasks.previewbtn.click()
+    else:
+        preview(win, str(path), password)
     timer.stop()
     assert results
     if results[0] is not True:
@@ -133,3 +138,97 @@ def test_replaced_result_cannot_mix_new_pages_with_old_preview(win, app, tmp_pat
         assert not dialog.sheet.isVisible()
 
     inspect_preview(win, src, inspect)
+
+
+def test_split_navigation_does_not_open_a_replacement_with_another_format(tmp_path):
+    src = sample(tmp_path)
+    with fitz.open(src) as pdf:
+        image = pdf[0].get_pixmap().tobytes("png")
+    src.write_bytes(image)
+    with pytest.raises(ValueError, match="不是 PDF"):
+        run(dict(paths=[src], target="probe", options={"view": "preview", "pdf_only": True}))
+
+
+def test_split_preview_switches_files_and_repeats_search_only_on_active_part(
+    win, app, tmp_path, monkeypatch
+):
+    src = sample(tmp_path)
+    win.dispatch([str(src)], "convert")
+    home = win.home
+    home.folder.setText(str(tmp_path))
+    home.target.setCurrentIndex(home.outputs.index("split"))
+    home.split.every.setValue(2)
+    first, second = saved_files(win, app, home.start)
+    win.goto(4)
+    win.tasks.table.selectRow(0)
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *args: ("", False))
+
+    def inspect(dialog):
+        assert dialog.files.count() == 2 and first.name in dialog.files.currentText()
+        assert dialog.page.maximum() == 2 and not dialog.prev_file.isEnabled()
+        dialog.query.setText("Rose")
+        dialog.find_btn.click()
+        wait_for(app, lambda: "匹配 1 页" in dialog.status.text())
+        assert dialog.page.value() == 2
+        dialog.next_file.click()
+        wait_for(app, lambda: dialog.sheet.isVisible() and second.name in dialog.windowTitle())
+        assert dialog.page.maximum() == 1 and not dialog.next_file.isEnabled()
+        assert dialog.sheet.page.toImage().pixelColor(10, 10).name() == "#0000ff"
+        assert "匹配 1 页" in dialog.status.text()
+        QTest.keyClick(dialog, Qt.Key_PageUp, Qt.ControlModifier)
+        wait_for(app, lambda: dialog.sheet.isVisible() and first.name in dialog.windowTitle())
+        assert dialog.page.value() == 2 and dialog.page.maximum() == 2
+        second.rename(tmp_path / "移走.pdf")
+        dialog.files.setCurrentIndex(1)
+        wait_for(app, lambda: "正在" not in dialog.status.text())
+        assert not dialog.sheet.isVisible() and dialog.prev_file.isEnabled()
+        dialog.prev_file.click()
+        wait_for(app, dialog.sheet.isVisible)
+        assert dialog.sheet.page.toImage().pixelColor(10, 10).name() == "#00ff00"
+
+    inspect_preview(win, first, inspect, from_history=True)
+
+
+def test_reopened_split_history_prompts_once_and_does_not_save_the_password(
+    win, app, tmp_path, monkeypatch
+):
+    password = "only-for-this-test"
+    src = sample(tmp_path, password)
+    win.dispatch([str(src)], "convert")
+    home = win.home
+    home.folder.setText(str(tmp_path))
+    home.target.setCurrentIndex(home.outputs.index("split"))
+    home.password.setText(password)
+    parts = saved_files(win, app, home.start)
+    assert len(parts) == 3
+    win.settings.sync()
+    assert password not in win.settings.value("history")
+    win.hide()
+    other = type(win)(QSettings(win.settings.fileName(), QSettings.IniFormat))
+    other.setAttribute(Qt.WA_DontShowOnScreen)
+    other.show()
+    other.goto(4)
+    other.tasks.table.selectRow(0)
+    prompts = []
+
+    def enter(*args):
+        prompts.append(True)
+        return password, True
+
+    def inspect(dialog):
+        assert dialog.files.count() == 3
+        dialog.next_file.click()
+        QTest.qWait(110)
+        dialog.next_file.click()
+        wait_for(app, dialog.sheet.isVisible)
+        assert parts[-1].name in dialog.windowTitle()
+        assert dialog.sheet.page.toImage().pixelColor(10, 10).name() == "#0000ff"
+
+    monkeypatch.setattr(QInputDialog, "getText", enter)
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *args: ("", False))
+    try:
+        inspect_preview(other, parts[0], inspect, from_history=True)
+        assert prompts == [True]
+        assert password not in other.settings.value("history")
+    finally:
+        other.close()

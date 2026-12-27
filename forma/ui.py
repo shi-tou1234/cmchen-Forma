@@ -1049,7 +1049,7 @@ class Tasks(QWidget):
     def persist(self):
         if self.host.settings.value("remember", True, type=bool):
             records = [
-                {k: r[k] for k in ("title", "state", "before", "after", "note", "paths")}
+                {k: r[k] for k in ("title", "state", "before", "after", "note", "paths", "split") if k in r}
                 for r in self.rows
                 if r["state"] == "已完成"
             ]
@@ -1187,6 +1187,8 @@ class Tasks(QWidget):
                 paths=result["paths"],
                 after=result["bytes"],
             )
+            if r["job"]["target"] == "split" and len(result["paths"]) > 1:
+                r["split"] = True
             self.progress.setValue(100)
             self.persist()
         self.refresh(self.rows.index(r))
@@ -1241,14 +1243,15 @@ class Tasks(QWidget):
             return
         paths = r["paths"]
         path = paths[0]
-        if len(paths) > 1:
+        series = paths if r.get("split") else ()
+        if len(paths) > 1 and (not series or not Path(path).is_file()):
             name, ok = QInputDialog.getItem(self, "预览", "选择文件", [Path(p).name for p in paths], 0, False)
             if not ok:
                 return
             path = next(p for p in paths if Path(p).name == name)
         if not Path(path).exists():
             return warn(self, "文件已移动或不存在")
-        preview(self, path, r.get("job", {}).get("options", {}).get("newpw", ""))
+        preview(self, path, r.get("job", {}).get("options", {}).get("newpw", ""), series=series)
 
     def folder(self):
         if r := self.chosen():

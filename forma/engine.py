@@ -80,6 +80,8 @@ def probe(paths, opts, work, progress):
         progress(int(i / len(paths) * 90))
         try:
             k = detect(path)
+            if opts.get("pdf_only"):
+                require(k == "pdf", "此文件已不是 PDF，请检查所在目录。")
             item = source_info(path, k)
             if not mode and k == "pdf":
                 import pymupdf

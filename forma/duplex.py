@@ -105,7 +105,9 @@ class DuplexDialog(QDialog):
                     rotation = (rotation + 180) % 360
                 self.plan.append([src, page, rotation])
                 icon = QIcon(self.thumbs[src, page].transformed(QTransform().rotate(rotation)))
-                label = f"第 {self.photo_positions[src]} 张" if self.photo_positions else f"原第 {page + 1} 页"
+                label = (
+                    f"第 {self.photo_positions[src]} 张" if self.photo_positions else f"原第 {page + 1} 页"
+                )
                 cell = QTableWidgetItem(icon, label)
                 cell.setToolTip(f"{Path(self.paths[src]).name} · {label}")
                 cell.setTextAlignment(Qt.AlignVCenter | Qt.AlignLeft)
