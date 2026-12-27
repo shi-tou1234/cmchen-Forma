@@ -812,13 +812,16 @@ class PDFView(QWidget):
             return
         pages = []
         scope = []
+        sources = {}
         for i in range(self.pages.count()):
             entry = self.pages.item(i)
             if self.pages.count() > 1 and self.only.isChecked() and not entry.isSelected():
                 continue
             if self.marked(entry):
                 scope.append(len(pages))
-            pages.append(entry.data(Qt.UserRole))
+            # Only reopen and validate documents contributing to this export.
+            source, page, rotation = entry.data(Qt.UserRole)
+            pages.append([sources.setdefault(source, len(sources)), page, rotation])
         if not pages:
             return warn(self, "请先选中要导出的页面")
         t = PDFOUT[self.target.currentIndex()]
@@ -854,7 +857,7 @@ class PDFView(QWidget):
         self.host.enqueue(
             [
                 self.host.job(
-                    self.items,
+                    [self.items[i] for i in sources],
                     t,
                     opts,
                     output_stem(self.name.text(), t) or Path(self.paths[0]).stem + "-整理",
