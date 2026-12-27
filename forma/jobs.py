@@ -190,6 +190,10 @@ def run(job, callback=lambda n: None, cancel=None, timeout=300):
             raise ValueError(result["error"])
         if job["target"] == "probe":
             result["previews"] = {p.stem: p.read_bytes() for p in work.glob("*.png")}
+            if result["items"] and "project" in result["items"][0]:
+                from .project import read_planes
+
+                result["layers"] = read_planes(work / "layers.rgba", result["items"][0]["project"], cancel)
         else:
             callback(99)
             result["paths"] = publish(work, result.pop("files"), job["folder"], cancel)

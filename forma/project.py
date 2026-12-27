@@ -2,6 +2,7 @@
 
 import json
 import zipfile
+import zlib
 
 from .core import MAX_SIZE, require
 
@@ -111,6 +112,7 @@ def unpack(path, dest, progress):
             return info
     except (
         zipfile.BadZipFile,
+        zlib.error,
         KeyError,
         UnicodeError,
         json.JSONDecodeError,
@@ -118,3 +120,19 @@ def unpack(path, dest, progress):
         EOFError,
     ) as exc:
         raise ValueError(INVALID) from exc
+
+
+def read_planes(path, info, cancel):
+    """Only fixed-size pixels from the isolated worker cross into the editor."""
+    from PIL import Image
+
+    size = validate(info)
+    dims = (info["width"], info["height"])
+    require(path.stat().st_size == size * len(info["layers"]), INVALID)
+    layers = []
+    with path.open("rb") as source:
+        for _ in info["layers"]:
+            if cancel.is_set():
+                raise InterruptedError("任务已取消")
+            layers.append(Image.frombytes("RGBA", dims, source.read(size)))
+    return layers

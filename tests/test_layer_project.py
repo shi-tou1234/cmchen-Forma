@@ -1,9 +1,12 @@
 """Round-trip an editor project without original paths, EXIF or undo history."""
 
 import json
+import threading
 import zipfile
 
 import pytest
+
+from forma.jobs import run
 
 
 def manifest():
@@ -19,6 +22,67 @@ def manifest():
             {"name": "透明🌼", "visible": True, "opacity": 0},
         ],
     }
+
+
+def project_job(path, **changes):
+    return {
+        "paths": [str(path)],
+        "target": "forma",
+        "options": {"project": manifest()},
+        "mtimes": [path.stat().st_mtime_ns],
+        "folder": str(path.parent),
+        "name": "排版图",
+        **changes,
+    }
+
+
+def test_worker_reopens_the_saved_copy_without_overwriting_a_namesake(tmp_path):
+    raw = tmp_path / "snapshot.rgba"
+    pixels = bytes(range(72))
+    raw.write_bytes(pixels)
+    existing = tmp_path / "排版图.forma"
+    existing.write_bytes(b"existing")
+    result = run(project_job(raw))
+    dest = tmp_path / "排版图 (2).forma"
+    assert result["paths"] == [str(dest)] and result["bytes"] == dest.stat().st_size
+    assert existing.read_bytes() == b"existing" and raw.read_bytes() == pixels
+    assert "3" in result["note"]
+    path = dest.rename(tmp_path / "工程.FORMA")
+    old = path.read_bytes()
+    data = run(dict(paths=[path], target="probe", options={"view": "image"}))
+    (item,) = data["items"]
+    assert item["kind"] == "forma" and item["project"] == manifest()
+    assert item["dims"] == [3, 2] and "meta" not in item and data["previews"] == {}
+    assert len(data["layers"]) == 3
+    for idx, im in enumerate(data["layers"]):
+        assert im.size == (3, 2) and im.mode == "RGBA" and im.info == {}
+        assert im.tobytes() == pixels[idx * 24 : idx * 24 + 24]
+    assert path.read_bytes() == old
+
+
+def test_project_cancel_change_and_short_snapshot_never_publish(tmp_path):
+    raw = tmp_path / "snapshot.rgba"
+    raw.write_bytes(bytes(72))
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(InterruptedError):
+        run(project_job(raw), cancel=stop)
+    with pytest.raises(ValueError, match="已变更"):
+        run(project_job(raw, mtimes=[0]))
+    raw.write_bytes(bytes(71))
+    with pytest.raises(ValueError, match="工程"):
+        run(project_job(raw))
+    assert list(tmp_path.iterdir()) == [raw]
+
+
+def test_bad_project_reports_which_editor_can_open_it(tmp_path):
+    path = tmp_path / "测试.forma"
+    make_archive(path, manifest())
+    info = run(dict(paths=[path], target="probe", options={}))["items"][0]
+    assert "编辑图片" in info["error"]
+    path.write_bytes(b"broken")
+    with pytest.raises(ValueError, match="工程"):
+        run(dict(paths=[path], target="probe", options={"view": "image"}))
 
 
 def test_project_preserves_editable_rgba_and_settings_without_the_source(tmp_path):

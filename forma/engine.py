@@ -18,6 +18,7 @@ from .core import (
     PDFOUT,
     choices,
     detect,
+    is_project,
     local,
     require,
     reserve_name,
@@ -93,6 +94,17 @@ def save_cover(work, path, kind, doc=None):
 def probe(paths, opts, work, progress):
     rows = []
     mode = opts.get("view", "")
+    if mode == "image" and any(map(is_project, paths)):
+        from .project import unpack
+
+        require(len(paths) == 1, "请单独打开一份图层工程。")
+        path = paths[0]
+        require(path.is_file(), "图层工程已移动或不存在。")
+        item = source_info(path, "forma")
+        info = unpack(path, work / "layers.rgba", progress)
+        require(source_info(path, "forma") == item, "图层工程已变更，请重新打开。")
+        item.update(project=info, dims=[info["width"], info["height"]])
+        return {"items": [item]}
     if mode == "pdf":
         return pdf_thumbnails(paths, opts, work, progress)
     cover = not mode and opts.get("cover") and len(paths) == 1
@@ -252,7 +264,14 @@ def execute(job, work, progress=lambda n: None):
         return file
 
     note = ""
-    if target == "rename":
+    if target == "forma":
+        from .project import pack
+
+        require(len(paths) == 1, "一次保存一份图层工程。")
+        info = o.get("project")
+        pack(paths[0], info, out("forma"), progress)
+        note = f"已保存 {len(info['layers'])} 个图层，可继续编辑。"
+    elif target == "rename":
         import shutil
 
         names = o.get("names", [job["name"]])

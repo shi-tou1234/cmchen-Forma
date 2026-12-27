@@ -48,6 +48,7 @@ LABEL = {
     "webp": "WebP 图片",
     "gif": "GIF 图片",
     "ico": "图标 (.ico)",
+    "forma": "图层工程 (.forma)",
     "images": "提取文档中的图片",
     "frames": "每帧存为一张图片",
     "split": "拆分 PDF",
@@ -90,6 +91,10 @@ MAX_FILENAME_UNITS = 255
 
 def label(k):
     return LABEL.get(k, k.upper())
+
+
+def is_project(path):
+    return Path(path).suffix.lower() == ".forma"
 
 
 def require(ok, why):
@@ -388,6 +393,7 @@ def detect(p):
     if b.startswith(b"%PDF-"):
         return "pdf"
     if b.startswith(b"PK\x03\x04"):
+        require(not is_project(p), "请在「编辑图片」中单独打开 Forma 图层工程。")
         return inspect_zip(p)
     if b.startswith(olefile.MAGIC):
         with olefile.OleFileIO(str(p)) as db:
