@@ -20,6 +20,8 @@ HEIF = HOME / "HEIF/HEIF.exe" if getattr(sys, "frozen", False) else HOME / "heif
 if not HEIF.is_file():
     RASTER = [k for k in RASTER if k not in ("heic", "heif")]
 IMAGE = RASTER + "svg psd psb raw".split()
+PDF_INPUTS = frozenset([*IMAGE, "pdf"])
+PDF_EXPORTS = ("pdf", "merge", "split")
 WORD = "doc docx odt rtf txt html md".split()
 SHEET = "xls xlsx ods csv".split()
 SLIDE = "ppt pptx odp".split()
@@ -230,7 +232,7 @@ def choices(kinds, engine="auto"):
     if len(kinds) > 1:
         if all(k in IMAGE for k in kinds):
             common = ["merge", "join", "animate"] + common
-        elif all(k == "pdf" or k in IMAGE for k in kinds):
+        elif PDF_INPUTS.issuperset(kinds):
             common = ["merge"] + common
     return common
 

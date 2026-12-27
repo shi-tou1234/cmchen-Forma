@@ -1,8 +1,9 @@
 """Read-only result preview. Render one page at a time in a bounded worker."""
 
+from bisect import bisect_left, bisect_right
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QSignalBlocker, QTimer
 from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import QDialog, QLineEdit, QPushButton, QScrollArea
 
@@ -18,9 +19,7 @@ class PDFPreview(QDialog):
         self.term = ""
         self.matches = []
         self.setWindowTitle("结果预览  ·  " + Path(self.item["path"]).name)
-        self.zoom = 1
         self.worker = None
-        self.pending = None
         self.delay = QTimer(self)
         self.delay.setSingleShot(True)
         self.delay.timeout.connect(self.load)
@@ -41,22 +40,19 @@ class PDFPreview(QDialog):
         self.previous = btn("上一页", self.page.stepDown)
         self.next = btn("下一页", self.page.stepUp)
         layout.addWidget(row(self.previous, None, self.page, f"/ {self.item['count']} 页", None, self.next))
-        self.sheet = Sheet()
         self.scroll = QScrollArea()
-        self.scroll.setAlignment(Qt.AlignCenter)
-        self.scroll.setWidget(self.sheet)
-        self.scroll.installEventFilter(self)
+        self.sheet = Sheet(self.scroll)
         layout.addWidget(self.scroll, 1)
         self.status = lbl("", "muted", True)
         self.previous_match = btn("上一匹配页", lambda: self.jump(-1), "link")
         self.next_match = btn("下一匹配页", lambda: self.jump(1), "link")
         layout.addWidget(row(self.status, None, self.previous_match, self.next_match, g=4))
-        self.fit = btn("适应", lambda: self.scale(0))
+        self.fit = btn("适应", lambda: self.sheet.scale(0))
         layout.addWidget(
             row(
-                btn("−", lambda: self.scale(0.8)),
+                btn("−", lambda: self.sheet.scale(0.8)),
                 self.fit,
-                btn("＋", lambda: self.scale(1.25)),
+                btn("＋", lambda: self.sheet.scale(1.25)),
                 None,
                 btn("打开所在目录", lambda: open_folder(self.item["path"]), "link"),
             )
@@ -97,11 +93,14 @@ class PDFPreview(QDialog):
         self.request()
 
     def jump(self, direction):
-        if self.matches:
-            pages = self.matches if direction > 0 else self.matches[::-1]
-            current = self.page.value() - 1
-            target = next((n for n in pages if (n - current) * direction > 0), pages[0])
-            self.page.setValue(target + 1)
+        if not self.matches:
+            return
+        current = self.page.value() - 1
+        if direction > 0:
+            index = bisect_right(self.matches, current) % len(self.matches)
+        else:
+            index = bisect_left(self.matches, current) - 1
+        self.page.setValue(self.matches[index] + 1)
 
     def navigation(self):
         self.previous.setEnabled(self.page.value() > 1)
@@ -114,7 +113,6 @@ class PDFPreview(QDialog):
 
     def request(self):
         self.navigation()
-        self.pending = self.page.value() - 1
         self.sheet.hide()
         self.status.setText("正在查找…" if self.matches is None else f"正在读取第 {self.page.value()} 页…")
         if self.worker:
@@ -122,17 +120,16 @@ class PDFPreview(QDialog):
         self.delay.start(80)
 
     def load(self):
-        if self.worker or self.pending is None:
+        if self.worker:
             return
         job = dict(
             paths=[self.item["path"]],
             mtimes=[self.item["mtime"]],
             target="probe",
             options=dict(
-                view="preview", page=self.pending, pw=self.pw, query=self.term, find=self.matches is None
+                view="preview", page=self.page.value() - 1, pw=self.pw, query=self.term, find=self.matches is None
             ),
         )
-        self.pending = None
         self.worker = Worker(job, 60)
         self.worker.finished.connect(self.loaded)
         self.worker.start()
@@ -141,7 +138,7 @@ class PDFPreview(QDialog):
         task, self.worker = self.worker, None
         if not task:
             return
-        if self.pending is not None:
+        if task.stop.is_set():
             if not self.delay.isActive():
                 self.load()
             return
@@ -158,10 +155,9 @@ class PDFPreview(QDialog):
             self.page.setValue(info["page"] + 1)
         pm = QPixmap()
         pm.loadFromData(result["previews"]["image"])
-        self.sheet.page = pm
+        self.sheet.display(pm)
         self.sheet.show()
         self.navigation()
-        self.redraw()
         self.scroll.verticalScrollBar().setValue(0)
         self.scroll.horizontalScrollBar().setValue(0)
         text = f"第 {self.page.value()} 页  ·  Page Up / Page Down 翻页"
@@ -172,22 +168,6 @@ class PDFPreview(QDialog):
         elif self.term:
             text = "未找到匹配文字。扫描件可先导出可搜索 PDF。"
         self.status.setText(text)
-
-    def scale(self, factor):
-        self.zoom = max(0.4, min(3, self.zoom * factor)) if factor else 1
-        self.redraw()
-
-    def redraw(self):
-        self.sheet.display(
-            self.sheet.page,
-            max(10, int((self.scroll.width() - 18) * self.zoom)),
-            max(10, int((self.scroll.height() - 18) * self.zoom)),
-        )
-
-    def eventFilter(self, obj, event):
-        if obj is self.scroll and event.type() in (QEvent.Resize, QEvent.Show):
-            self.redraw()
-        return False
 
     def done(self, result):
         self.delay.stop()

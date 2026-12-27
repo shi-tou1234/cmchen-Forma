@@ -41,6 +41,8 @@ from .core import (
     ENGINES,
     IMAGE,
     MAX_PACK_FILES,
+    PDF_EXPORTS,
+    PDF_INPUTS,
     RASTER,
     TESS,
     choices,
@@ -285,6 +287,8 @@ class Convert(QWidget):
         self.mode = "doc" if docs else "convert"
         self.items = []
         self.outputs = []
+        self.menu_signature = None
+        self.display_target = None
         self.last_edit = None
         self.intent = None
         self.awaiting_merge = False
@@ -590,7 +594,7 @@ class Convert(QWidget):
         selected = self.indices() if self.items else []
         if not self.items:
             self.work.select(0)
-            self.awaiting_merge = action == "merge" and len(valid) == 1 and kinds[0] in IMAGE + ["pdf"]
+            self.awaiting_merge = action == "merge" and len(valid) == 1 and kinds[0] in PDF_INPUTS
             self.intent = "pdf" if self.awaiting_merge else action
             self.whole_target = None
             self.defaults()
@@ -632,7 +636,7 @@ class Convert(QWidget):
             self.table.viewport()._outgoing.clear()
         self.table.clearSelection()
         self.table.setRowCount(n)
-        sortable = n > 1 and all(it["kind"] in IMAGE or it["kind"] == "pdf" for it in self.items)
+        sortable = n > 1 and all(it["kind"] in PDF_INPUTS for it in self.items)
         self.table.setColumnHidden(3, not sortable)
         icons = {}
         for i, item in enumerate(self.items):
@@ -679,6 +683,7 @@ class Convert(QWidget):
         if not n:
             self.password.clear()
             self.target.clear()
+            self.menu_signature = None
             return
         self.scope_changed()
 
@@ -698,7 +703,7 @@ class Convert(QWidget):
         self.target.blockSignals(True)
         # Labels depend on the input types and whether the scope is a batch.
         signature = (frozenset(kinds), len(kinds) > 1, tuple(outputs))
-        if signature != getattr(self, "menu_signature", None) or self.target.count() != len(outputs):
+        if signature != self.menu_signature:
             self.menu_signature = signature
             self.target.clear()
             for t in outputs:
@@ -727,7 +732,6 @@ class Convert(QWidget):
         if not self.items:
             return
         active = self.current_items()
-        ids = self.indices()
         total = len(self.items)
         n = len(active)
         subset = n < total
@@ -740,16 +744,15 @@ class Convert(QWidget):
         kinds = {i["kind"] for i in active}
         imgs = kinds <= set(IMAGE)
         pdf = kinds == {"pdf"}
-        mixed = "pdf" in kinds and not pdf and kinds - {"pdf"} <= set(IMAGE)
         group = t in ("merge", "join", "animate")
-        editing = "pdf" in kinds and t in ("pdf", "merge", "split")
-        if getattr(self, "display_target", None) != t:
+        pdfout = kinds <= PDF_INPUTS and t in PDF_EXPORTS
+        if self.display_target != t:
             transition(self.options.viewport(), -4)
             self.display_target = t
         self.start.setEnabled(bool(t))
         self.scope.setText(f"已选 {n} 个文件" if subset else "待处理文件")
         self.allbtn.setVisible(subset)
-        self.removebtn.setVisible(bool(ids) and subset)
+        self.removebtn.setVisible(subset)
         self.clearbtn.setVisible(not subset)
         self.clearbtn.setText("移出文件" if total == 1 else "清空列表")
         self.inspectbtn.setVisible(pdf or n == 1)
@@ -765,12 +768,11 @@ class Convert(QWidget):
         self.dims.setVisible(imgs)
         self.keep.setVisible(imgs)
         lossy = t in ("jpg", "webp", "heic", "heif", "avif")
-        pdfout = (pdf or imgs or mixed) and t in ("pdf", "merge", "split")
         self.compress.setVisible(pdfout)
         self.searchable.setVisible(pdfout)
         self.qual.setVisible(lossy or (pdfout and self.compress.isChecked()))
         self.res.setVisible(
-            (pdfout and (imgs or mixed or self.compress.isChecked())) or (not imgs and t in RASTER)
+            (pdfout and (not pdf or self.compress.isChecked())) or (not imgs and t in RASTER)
         )
         self.strip.setVisible(imgs and t in ("jpg", "png", "webp", "avif", "heic", "heif", "tiff"))
         self.cut.setVisible(imgs and t in ("png", "webp", "avif", "tiff", "ico", "gif", "join"))
@@ -805,14 +807,14 @@ class Convert(QWidget):
         else:
             msg = ""
         if t in ("pdf", "png", "jpg") and kinds <= set(COM_APPS["ms"]):
-            engines = {ENGINES[renderer(k, self.host.engine)] for k in kinds if renderer(k, self.host.engine)}
+            engines = {ENGINES[key] for k in kinds if (key := renderer(k, self.host.engine))}
             msg = "  ·  ".join(filter(None, (msg, " / ".join(sorted(engines)))))
         self.msg.setText(msg)
         self.msg.setVisible(bool(msg))
         warnings = []
         if locked:
             warnings.append(
-                "保留原密码。需要去掉密码，可在整理页面时选择。" if editing else "转换后的文件不再需要密码。"
+                "保留原密码。需要去掉密码，可在整理页面时选择。" if t in PDF_EXPORTS else "转换后的文件不再需要密码。"
             )
         if imgs and t in ("jpg", "bmp") and any(i.get("alpha") for i in active):
             warnings.append("透明区域会变白，选 PNG 可保留透明背景。")
@@ -964,7 +966,7 @@ class Convert(QWidget):
                 params["engine"] = self.host.engine
             if not any(x.get("locked") for x in group):
                 params["pw"] = ""
-            if t in ("pdf", "merge", "split") and params["pw"]:
+            if t in PDF_EXPORTS and params["pw"]:
                 params["newpw"] = params["pw"]
             jobs.append(self.host.job(group, t, params, name, self.folder.text()))
         self.host.enqueue(jobs)
@@ -2029,7 +2031,7 @@ class Window(QMainWindow):
         if issues and not self.confirm("\n".join(issues) + "\n确定关闭吗？"):
             e.ignore()
             return
-        for worker in [self.reader, self.tasks.worker, getattr(self.pdf, "loading", None)]:
+        for worker in [self.reader, self.tasks.worker, self.pdf.loading]:
             if worker:
                 worker.stop.set()
                 worker.wait()

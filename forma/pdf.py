@@ -10,7 +10,7 @@ from io import BytesIO
 import pymupdf as fitz
 
 from . import images
-from .core import IMAGE, MAX_PAGES, TESS, check_pixels, detect, require, split_ranges
+from .core import IMAGE, MAX_PAGES, PDF_EXPORTS, TESS, check_pixels, detect, require, split_ranges
 
 
 def opened(stack, path, pw=""):
@@ -21,7 +21,9 @@ def opened(stack, path, pw=""):
     return doc
 
 
-def render(page, dpi=144, width=0):
+def render(page, dpi=144, width=0, height=0):
+    if height:
+        width = min(width, max(1, int(height * page.rect.width / page.rect.height)))
     scale = width / page.rect.width if width else dpi / 72
     check_pixels(round(page.rect.width * scale), round(page.rect.height * scale))
     pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
@@ -254,7 +256,7 @@ def convert(paths, kinds, target, o, out, progress):
     with ExitStack() as stack:
         doc = stack.enter_context(fitz.open())
         counts = Counter()
-        pdf_output = target in ("pdf", "merge", "split")
+        pdf_output = target in PDF_EXPORTS
         searchable = pdf_output and o.get("searchable")
         # A photo contributes one page. Decode it only when its turn comes,
         # without flattening any neighbouring PDF pages.
@@ -267,10 +269,12 @@ def convert(paths, kinds, target, o, out, progress):
         if pages is None:
             require(sum(lengths) <= MAX_PAGES, "合并后超过 2000 页，请分批处理")
             pages = [[i, j, 0] for i, count in enumerate(lengths) for j in range(count)]
-        require(0 < len(pages) <= MAX_PAGES, "请选择 1 至 2000 页")
+        else:
+            require(0 < len(pages) <= MAX_PAGES, "请选择 1 至 2000 页")
         if target == "split":
             groups = split_ranges(len(pages), o.get("split_every", 1), o.get("split_after"))
         stamp = load_stamp(o)
+        scope = set(o["scope"]) if o.get("scope") is not None else None
         for n, (i, j, rot) in enumerate(pages):
             require(0 <= i < len(inputs) and 0 <= j < lengths[i], "页号无效，源文档可能已变更")
             if inputs[i] is None:
@@ -285,7 +289,7 @@ def convert(paths, kinds, target, o, out, progress):
                     fitz.PDF_ANNOT_MOVIE,
                 ):
                     p.delete_annot(a)
-            apply = pdf_output and (o.get("scope") is None or n in o["scope"])
+            apply = pdf_output and (scope is None or n in scope)
             status = apply_page(
                 p, rot + o.get("rotate", 0), o if apply else {}, stamp if apply else None, searchable
             )

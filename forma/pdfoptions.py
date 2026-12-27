@@ -76,16 +76,19 @@ class SplitOptions(QWidget):
         return True
 
     def review(self, count):
-        try:
-            groups = split_ranges(count, self.every.value(), self.options().get("split_after"))
-        except ValueError as exc:
-            self.summary.setText(str(exc))
-            return False
-        sizes = [end - start for start, end in groups]
-        text = f"{count} 页，共 {len(groups)} 份"
         if self.mode.currentIndex() == 1:
-            text += "，各份页数为 " + "、".join(map(str, sizes[:6])) + ("…" if len(sizes) > 6 else "")
-        elif len(groups) > 1 and sizes[-1] != sizes[0]:
-            text += f"，最后一份 {sizes[-1]} 页"
+            try:
+                groups = split_ranges(count, after=self.after.text())
+            except ValueError as exc:
+                self.summary.setText(str(exc))
+                return False
+            sizes = "、".join(str(end - start) for start, end in groups[:6])
+            text = f"{count} 页，共 {len(groups)} 份，各份页数为 {sizes}" + ("…" if len(groups) > 6 else "")
+        else:
+            every = self.every.value()
+            parts = (count + every - 1) // every
+            text = f"{count} 页，共 {parts} 份"
+            if parts > 1 and count % every:
+                text += f"，最后一份 {count % every} 页"
         self.summary.setText(text)
-        return True
+        return count > 0

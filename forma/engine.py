@@ -3,7 +3,7 @@
 import json
 import sys
 import zipfile
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 from .core import (
@@ -11,6 +11,7 @@ from .core import (
     IMAGE,
     MAX_OUTPUT,
     MAX_PACK_FILES,
+    MAX_PAGES,
     MAX_WORKSPACE_PAGES,
     choices,
     detect,
@@ -48,11 +49,25 @@ def pdf_thumbnails(paths, opts, work, progress):
         done = 0
         for i, doc in enumerate(docs):
             for j, page in enumerate(doc):
-                width = min(155, max(1, int(205 * page.rect.width / page.rect.height)))
-                pdf.render(page, width=width).save(work / f"{i}-{j}.png")
+                pdf.render(page, width=155, height=205).save(work / f"{i}-{j}.png")
                 done += 1
                 progress(95 * done // total)
     return {"items": rows}
+
+
+def save_cover(work, path, kind, doc=None):
+    import pymupdf
+
+    from . import images, pdf
+
+    # A failed thumbnail must not prevent a valid file from being imported.
+    with suppress(ValueError, RuntimeError, OSError, pymupdf.mupdf.FzErrorBase):
+        if doc is not None:
+            image = pdf.render(doc[0], width=920, height=920)
+        else:
+            image = images.load(path, kind)
+            image.thumbnail((920, 920))
+        image.save(work / "cover.png", compress_level=1)
 
 
 def probe(paths, opts, work, progress):
@@ -60,6 +75,7 @@ def probe(paths, opts, work, progress):
     mode = opts.get("view", "")
     if mode == "pdf":
         return pdf_thumbnails(paths, opts, work, progress)
+    cover = not mode and opts.get("cover") and len(paths) == 1
     if mode:
         from . import images, pdf
     for i, path in enumerate(paths):
@@ -76,6 +92,8 @@ def probe(paths, opts, work, progress):
                     )
                     if not item["locked"]:
                         item["count"] = len(pdf_file)
+                        if cover and 0 < len(pdf_file) <= MAX_PAGES:
+                            save_cover(work, path, k, pdf_file)
             if mode in ("", "image") and k in ("png", "jpg", "gif", "webp", "bmp", "tiff", "avif", "ico"):
                 from PIL import Image
 
@@ -88,33 +106,8 @@ def probe(paths, opts, work, progress):
                     item["dims"] = list(header.size)
                     item["alpha"] = "A" in header.getbands() or "transparency" in header.info
                     item["animated"] = bool(getattr(header, "is_animated", False))
-            if (
-                not mode
-                and opts.get("cover")
-                and len(paths) == 1
-                and not item.get("locked")
-                and k in IMAGE + ["pdf"]
-            ):
-                from . import images, pdf
-
-                try:
-                    if k == "pdf":
-                        with ExitStack() as stack:
-                            doc = pdf.opened(stack, path)
-                            page = doc[0]
-                            cover = pdf.render(
-                                page, width=min(920, max(1, int(920 * page.rect.width / page.rect.height)))
-                            )
-                    elif item.get("dims") or k == "svg":
-                        cover = images.load(path, k)
-                        cover.thumbnail((920, 920))
-                    else:
-                        cover = None
-                    if cover is not None:
-                        cover.save(work / "cover.png", compress_level=1)
-                except Exception:
-                    # A thumbnail failure should not prevent an otherwise valid import.
-                    pass
+            if cover and (item.get("dims") or k == "svg"):
+                save_cover(work, path, k)
             if mode == "compare" and k in IMAGE:
                 fmt = opts["format"]
                 require(fmt in ("jpg", "webp", "avif", "heic", "heif"), "此格式不支持压缩对比")
@@ -160,9 +153,7 @@ def probe(paths, opts, work, progress):
                         )
                     else:
                         page = pdf.preview_page(d, item, opts, progress)
-                    pdf.render(
-                        page, width=min(1100, max(1, int(1600 * page.rect.width / page.rect.height)))
-                    ).save(work / "image.png")
+                    pdf.render(page, width=1100, height=1600).save(work / "image.png")
             elif mode == "preview" and k in ("txt", "csv", "md", "html"):
                 from .core import read_text
 

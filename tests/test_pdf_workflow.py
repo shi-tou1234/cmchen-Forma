@@ -1,6 +1,7 @@
 """PDF workspace, worker and output checks using local sample documents."""
 
 import zipfile
+from unittest.mock import patch
 
 import pymupdf as fitz
 import pytest
@@ -72,6 +73,37 @@ def test_thumbnail_limit_is_shared_by_all_files_including_existing_pages(tmp_pat
         run(dict(paths=paths, target="probe", options={"view": "pdf", "remaining": 3}))
     result = run(dict(paths=paths, target="probe", options={"view": "pdf", "remaining": 4}))
     assert set(result["previews"]) == {"0-0", "0-1", "1-0", "1-1"}
+
+
+def test_cover_reuses_document_and_does_not_block_import(tmp_path):
+    from forma import engine, pdf
+
+    path = document(tmp_path, "封面", ["A", "B"])
+    job = dict(paths=[path], target="probe", options={"cover": True})
+    with patch.object(fitz, "open", wraps=fitz.open) as opened:
+        assert engine.execute(job, tmp_path)["items"][0]["count"] == 2
+        opened.assert_called_once_with(path, filetype="pdf")
+    assert (tmp_path / "cover.png").is_file()
+    with patch.object(pdf, "render", side_effect=RuntimeError("thumbnail unavailable")):
+        assert engine.execute(job, tmp_path)["items"][0]["count"] == 2
+
+
+def test_workspace_loads_latest_page_when_previous_render_finishes(win, app, tmp_path):
+    src = document(tmp_path, "预览", ["A", "B", "C"])
+    win.dispatch([str(src)], "pdf")
+    view = win.pdf
+    view.full_page()
+    first = view.loading
+    assert first is not None
+    view.pages.setCurrentRow(2)
+    # Simulate the delay expiring while the first render is still in flight.
+    view.timer.stop()
+    view.full_page()
+    assert view.loading is first and not view.timer.isActive()
+    wait_for(app, lambda: view.cached and view.cached[0] == view.config())
+    assert view.cached[0][:3] == (0, 2, 0)
+    view.scale(1.25)
+    assert "125%" in view.preview_msg.text()
 
 
 def test_archive_accepts_more_than_500_results_and_resolves_duplicate_names(tmp_path):
@@ -312,7 +344,10 @@ def test_pdf_split_controls_follow_selected_count_and_reset(win, app, tmp_path):
     view.page_range.setText("1,3,5")
     view.select_range()
     view.only.click()
-    assert "2 份" in view.split.summary.text()
+    assert "2 份，最后一份 1 页" in view.split.summary.text()
+    view.pages.clearSelection()
+    assert not view.save_btn.isEnabled()
+    view.choose_rows([0, 2, 4])
     view.split.mode.setCurrentIndex(1)
     view.split.after.setText("3")
     assert not view.save_btn.isEnabled()

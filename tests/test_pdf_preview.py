@@ -57,6 +57,11 @@ def test_preview_navigates_encrypted_results_without_saving_password(win, app, t
 
         assert dialog.page.maximum() == 3 and not dialog.previous.isEnabled()
         assert color() == "#ff0000"
+        size = dialog.sheet.size()
+        dialog.sheet.scale(1.25)
+        assert dialog.sheet.height() > size.height()
+        dialog.fit.click()
+        assert dialog.sheet.size() == size
         dialog.next.click()
         wait_for(app, lambda: color() == "#00ff00")
         QTest.keyClick(dialog, Qt.Key_PageDown)
@@ -85,6 +90,10 @@ def test_find_pages_wraps_and_clears_without_editing_the_pdf(win, app, tmp_path)
         wait_for(app, lambda: dialog.page.value() == 3 and dialog.sheet.isVisible())
         QTest.keyClick(dialog, Qt.Key_F3)
         wait_for(app, lambda: dialog.page.value() == 2 and dialog.sheet.isVisible())
+        dialog.previous_match.click()
+        wait_for(app, lambda: dialog.page.value() == 3 and dialog.sheet.isVisible())
+        dialog.page.setValue(1)
+        wait_for(app, dialog.sheet.isVisible)
         dialog.previous_match.click()
         wait_for(app, lambda: dialog.page.value() == 3 and dialog.sheet.isVisible())
         dialog.query.setText("missing")

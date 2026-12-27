@@ -89,14 +89,36 @@ class Signature(QWidget):
 class Sheet(QWidget):
     """Scale to the viewport in paint, without allocating a zoom-sized bitmap."""
 
-    def __init__(self):
+    def __init__(self, scroll):
         super().__init__()
+        self.scroll = scroll
         self.page = QPixmap()
+        self.zoom = 1
+        self.redraw = QTimer(self)
+        self.redraw.setSingleShot(True)
+        self.redraw.timeout.connect(self.fit)
+        scroll.setAlignment(Qt.AlignCenter)
+        scroll.setWidget(self)
+        scroll.installEventFilter(self)
 
-    def display(self, page, width, height):
+    def eventFilter(self, obj, event):
+        if obj is self.scroll and event.type() in (QEvent.Resize, QEvent.Show):
+            self.redraw.start(0)
+        return False
+
+    def scale(self, factor):
+        self.zoom = max(0.4, min(3, self.zoom * factor)) if factor else 1
+        self.fit()
+
+    def display(self, page):
         self.page = page
-        self.resize(page.size().scaled(width, height, Qt.KeepAspectRatio))
+        self.fit()
         self.update()
+
+    def fit(self):
+        width = max(10, int((self.scroll.width() - 18) * self.zoom))
+        height = max(10, int((self.scroll.height() - 18) * self.zoom))
+        self.resize(self.page.size().scaled(width, height, Qt.KeepAspectRatio))
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -115,7 +137,8 @@ class PDFView(QWidget):
         self.ink = []
         self.marked_pages = set()
         self.cached = None
-        self.zoom = 1
+        self.display_key = None
+        self.loading = None
         lay = box(self)
         self.count = Counter()
         self.clearbtn = btn("换一份", lambda: host.choose("pdf", True))
@@ -178,14 +201,8 @@ class PDFView(QWidget):
         self.redo_btn = btn("重做", self.redo, "", "redo")
         self.pageinfo = Counter()
         center.addWidget(row(self.undo_btn, self.redo_btn, None, self.pageinfo))
-        self.sheet = Sheet()
         self.sc = QScrollArea()
-        self.sc.setAlignment(Qt.AlignCenter)
-        self.sc.setWidget(self.sheet)
-        self.redraw = QTimer(self)
-        self.redraw.setSingleShot(True)
-        self.redraw.timeout.connect(self.draw_page)
-        self.sc.installEventFilter(self)
+        self.sheet = Sheet(self.sc)
         center.addWidget(self.sc, 1)
         self.preview_msg = lbl("", "muted", True)
         center.addWidget(
@@ -358,8 +375,6 @@ class PDFView(QWidget):
     def changed(self, *_):
         self.clear_sign.setVisible(bool(self.ink))
         self.stamp_clear.setVisible(bool(self.stamp.text()))
-        if not self.pages.count():
-            return
         self.selected()
 
     def selection_refs(self):
@@ -377,15 +392,16 @@ class PDFView(QWidget):
         return [self.pages.item(i).data(Qt.UserRole) for i in range(self.pages.count())]
 
     def state(self):
-        shared = self.scope.isChecked() and any(self.modifications().values())
+        plan = self.plan()
+        edits = self.modifications()
+        protection = self.protect.currentIndex()
         return (
-            tuple(self.paths[x[0]] for x in self.plan()),
-            self.plan(),
-            self.modifications(),
-            self.protect.currentIndex(),
-            self.newpw.text() if self.protect.currentIndex() == 1 else "",
-            shared,
-            sorted(self.marked_pages) if shared else [],
+            tuple(self.paths[i] for i, _, _ in plan),
+            plan,
+            edits,
+            protection,
+            self.newpw.text() if protection == 1 else "",
+            frozenset(self.marked_pages) if self.scope.isChecked() and any(edits.values()) else None,
         )
 
     def dirty(self):
@@ -394,10 +410,8 @@ class PDFView(QWidget):
     def snapshot(self):
         return self.plan(), self.pages.currentRow(), [idx.row() for idx in self.pages.selectedIndexes()]
 
-    def checkpoint(self):
-        if not self.pages.count():
-            return
-        self.history.append(self.snapshot())
+    def checkpoint(self, snapshot=None):
+        self.history.append(snapshot or self.snapshot())
         self.history = self.history[-50:]
         self.future.clear()
         self.buttons()
@@ -432,14 +446,15 @@ class PDFView(QWidget):
         self.selected()
 
     def reorder(self, plan):
-        if self.plan() == plan:
+        before = self.snapshot()
+        original, focus, selected = before
+        if original == plan:
             return
-        self.checkpoint()
+        self.checkpoint(before)
         # Moving a page must also move its selection, focus and pinned edits.
         positions = {tuple(ref[:2]): i for i, ref in enumerate(plan)}
-        focus = self.pages.currentItem()
-        current = positions[tuple(focus.data(Qt.UserRole)[:2])] if focus else -1
-        self.show_plan(plan, current, [positions[ref] for ref in self.selection_refs()])
+        rows = [positions[tuple(ref[:2])] for ref in original]
+        self.show_plan(plan, rows[focus] if focus >= 0 else -1, [rows[i] for i in selected])
 
     def undo(self):
         self.restore(self.history, self.future)
@@ -483,22 +498,21 @@ class PDFView(QWidget):
             and not self.host.confirm("这份 PDF 有未保存的更改，放弃后打开新文件吗？")
         ):
             return
-        if self.paths and not replace:
+        fresh = replace or not self.paths
+        if not fresh:
             pw = self.pw
         if data is None:
             data = probe(self, paths, "pdf", pw=pw, remaining=self.remaining(replace))
         if not data:
             return
-        if not replace and self.paths and self.pw and data["pw"] != self.pw:
+        if not fresh and self.pw and data["pw"] != self.pw:
             return warn(self, "合并的文件使用不同密码，请分别另存后再合并。")
-        fresh = replace or not self.paths
         if sum(row["count"] for row in data["items"]) > self.remaining(fresh):
             return warn(self, f"一次最多整理 {MAX_WORKSPACE_PAGES} 页，请分批打开。")
+        self.pages.blockSignals(True)
         if fresh:
             transition(self, -6)
             self.work.select(1)
-        self.pages.blockSignals(True)
-        if fresh:
             self.page_range.clear()
             self.pages.clear()
             self.paths = []
@@ -526,7 +540,7 @@ class PDFView(QWidget):
             self.toggle.setChecked(False)
             self.dpi.setValue(144)
             self.quality.setValue(85)
-            self.zoom = 1
+            self.sheet.zoom = 1
         else:
             self.checkpoint()
         self.pw = data["pw"]
@@ -681,10 +695,11 @@ class PDFView(QWidget):
         self.selected()
 
     def rotate(self):
-        if not self.pages.selectedItems():
+        selected = self.pages.selectedItems()
+        if not selected:
             return
         self.checkpoint()
-        for item in self.pages.selectedItems():
+        for item in selected:
             i, j, r = item.data(Qt.UserRole)
             r = (r + 90) % 360
             item.setData(Qt.UserRole, [i, j, r])
@@ -698,20 +713,22 @@ class PDFView(QWidget):
         total = self.pages.count()
         if not total:
             return
-        selected = self.pages.selectedIndexes()
-        n = len(selected)
+        rows = {idx.row() for idx in self.pages.selectedIndexes()}
+        n = len(rows)
         changes = any(self.modifications().values())
+        scoped = changes and self.scope.isChecked()
+        current = self.selection_refs() if scoped else set()
         if not changes:
             self.marked_pages.clear()
-        elif self.scope.isChecked() and not self.marked_pages:
-            self.marked_pages = self.selection_refs()
+        elif scoped and not self.marked_pages:
+            self.marked_pages = current
             if total == 1:
                 self.marked_pages = {tuple(self.pages.item(0).data(Qt.UserRole)[:2])}
         marked = []
-        if changes or self.renumber:
+        if scoped or self.renumber:
             for i in range(total):
                 item = self.pages.item(i)
-                if changes and self.marked(item):
+                if scoped and self.marked(item):
                     marked.append(i + 1)
                 if self.renumber:
                     title = f"第 {i + 1} 页"
@@ -723,26 +740,25 @@ class PDFView(QWidget):
         self.range_bar.setVisible(total > 1)
         self.rotatebtn.setEnabled(bool(n))
         self.movebar.setVisible(total > 1)
-        rows = {idx.row() for idx in selected}
         self.up.setEnabled(any(i > 0 and i - 1 not in rows for i in rows))
         self.down.setEnabled(any(i + 1 < total and i + 1 not in rows for i in rows))
         self.removebtn.setVisible(total > 1)
         self.removebtn.setEnabled(0 < n < total)
         self.only.setVisible(total > 1)
         self.scope.setVisible(total > 1)
-        self.scope.setText("仅修改指定页" if changes and self.scope.isChecked() else "只修改选中页")
+        self.scope.setText("仅修改指定页" if scoped else "只修改选中页")
         t = PDFOUT[self.target.currentIndex()]
         editing = t in ("pdf", "split")
         only = total > 1 and self.only.isChecked()
         self.save_btn.setText(
             f"保存选中的 {n} 页" if only else f"保存全部 {total} 页" if total > 1 else "保存副本"
         )
-        pinned = editing and changes and self.scope.isChecked()
-        current = self.selection_refs()
-        outside = only and pinned and not (current & self.marked_pages)
+        pinned = editing and scoped
+        included = current & self.marked_pages if only and pinned else self.marked_pages
+        outside = only and pinned and not included
         self.retarget.setVisible(pinned and bool(n) and current != self.marked_pages)
         self.retarget.setText(
-            f"改为修改第 {selected[0].row() + 1} 页" if n == 1 else f"改为修改选中的 {n} 页"
+            f"改为修改第 {min(rows) + 1} 页" if n == 1 else f"改为修改选中的 {n} 页"
         )
         split_ok = t != "split" or self.split.review(n if only else total)
         self.save_btn.setEnabled(split_ok and (not only or bool(n)) and not (pinned and not marked) and not outside)
@@ -765,17 +781,19 @@ class PDFView(QWidget):
                     numbers = "、".join(map(str, marked[:5]))
                     desc = f"第 {numbers} 页" if len(marked) <= 5 else f"第 {numbers} 等 {len(marked)} 页"
                     warnings.append(f"仅修改{desc}。" if total > 1 else "修改会保存到副本。")
-                    if only and current & self.marked_pages != self.marked_pages:
-                        warnings.append(f"本次只导出其中 {len(current & self.marked_pages)} 页的修改。")
+                    if included != self.marked_pages:
+                        warnings.append(f"本次只导出其中 {len(included)} 页的修改。")
                 if self.margin.value():
                     warnings.append("裁剪只会隐藏页边内容。")
             else:
                 warnings.append("此格式不会保留新增标注和裁剪。")
         self.impact.setText(" ".join(warnings))
         self.impact.setVisible(bool(warnings))
-        if self.pages.currentItem() and getattr(self, "display_key", None) != self.config():
-            self.draw_page()
-        self.timer.start(250)
+        key = self.config()
+        if key and self.display_key != key:
+            self.draw_page(key)
+        if key and (not self.cached or self.cached[0] != key):
+            self.timer.start(240)
 
     def config(self):
         entry = self.pages.currentItem()
@@ -790,23 +808,18 @@ class PDFView(QWidget):
 
     def selected(self, *args):
         self.update_count()
-        if not self.pages.currentItem():
+        entry = self.pages.currentItem()
+        if not entry:
             return
-        i, j, r = self.pages.currentItem().data(Qt.UserRole)
+        i, j, _ = entry.data(Qt.UserRole)
         self.pageinfo.setText(f"第 {self.pages.currentRow() + 1} 页")
         self.pageinfo.setToolTip(f"{Path(self.paths[i]).name} · 原第 {j + 1} 页")
-        if getattr(self, "display_key", None) != self.config():
-            self.draw_page()
-        self.timer.start(240)
 
     def full_page(self):
+        if self.loading or not self.isVisible():
+            return
         key = self.config()
-        if not key or not self.isVisible():
-            return
-        if self.cached and self.cached[0] == key:
-            return
-        if getattr(self, "loading", None):
-            self.timer.start(120)
+        if not key or (self.cached and self.cached[0] == key):
             return
         from .widgets import Worker
 
@@ -826,75 +839,70 @@ class PDFView(QWidget):
         def done():
             self.loading = None
             if generation is not self.thumbs or self.config() != key:
+                if not self.timer.isActive():
+                    self.full_page()
                 return
             if task.result:
                 pm = QPixmap()
                 pm.loadFromData(task.result["previews"]["image"])
                 self.cached = (key, pm)
                 transition(self.sc.viewport())
-                self.draw_page()
+                self.draw_page(key)
             else:
                 self.preview_msg.setText(task.error[:48] or "预览未完成")
 
         task.finished.connect(done)
         task.start()
 
-    def draw_page(self):
-        key = self.config()
-        if not key:
-            return
+    def draw_page(self, key):
         i, j, r, _ = key
-        previous = getattr(self, "display_key", None)
+        previous = self.display_key
         if previous and previous[:3] != key[:3]:
             transition(self.sc.viewport(), -6 if key[:2] > previous[:2] else 6)
         self.display_key = key
         if self.cached and self.cached[0] == key:
             pm = self.cached[1]
-            self.preview_msg.setText("当前页预览" if self.zoom == 1 else f"预览 · {self.zoom:.0%}")
+            self.show_zoom()
         else:
             self.preview_msg.setText("正在更新预览…")
             if self.cached and self.cached[0][:3] == key[:3]:
                 pm = self.cached[1]
             else:
                 pm = self.thumbs[i, j].transformed(QTransform().rotate(r))
-        self.sheet.display(
-            pm,
-            max(10, int((self.sc.width() - 18) * self.zoom)),
-            max(10, int((self.sc.height() - 18) * self.zoom)),
-        )
-
-    def eventFilter(self, obj, event):
-        if obj is self.sc and event.type() in (QEvent.Resize, QEvent.Show):
-            self.redraw.start(0)
-        return False
+        self.sheet.display(pm)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.count.setVisible(self.width() > 465)
         self.count.setToolTip(self.count.text())
 
-    def scale(self, f):
-        self.zoom = max(0.4, min(3, self.zoom * f)) if f else 1
-        self.draw_page()
+    def show_zoom(self):
+        zoom = self.sheet.zoom
+        self.preview_msg.setText("当前页预览" if zoom == 1 else f"预览 · {zoom:.0%}")
+
+    def scale(self, factor):
+        self.sheet.scale(factor)
+        if self.cached and self.cached[0] == self.display_key:
+            self.show_zoom()
 
     def save(self):
         if not self.paths or not self.save_btn.isEnabled():
             return
+        t = PDFOUT[self.target.currentIndex()]
+        edits = self.modifications()
+        only = self.pages.count() > 1 and self.only.isChecked()
         pages = []
-        scope = []
+        scope = [] if t in ("pdf", "split") and self.scope.isChecked() and any(edits.values()) else None
         sources = {}
         for i in range(self.pages.count()):
             entry = self.pages.item(i)
-            if self.pages.count() > 1 and self.only.isChecked() and not entry.isSelected():
+            if only and not entry.isSelected():
                 continue
-            if self.marked(entry):
-                scope.append(len(pages))
             # Only reopen and validate documents contributing to this export.
             source, page, rotation = entry.data(Qt.UserRole)
+            if scope is not None and (source, page) in self.marked_pages:
+                scope.append(len(pages))
             pages.append([sources.setdefault(source, len(sources)), page, rotation])
-        if not pages:
-            return warn(self, "请先选中要导出的页面")
-        t = PDFOUT[self.target.currentIndex()]
         opts = dict(
             pages=pages,
             pw=self.pw,
@@ -915,9 +923,9 @@ class PDFView(QWidget):
             ):
                 return
             opts.update(
-                **self.modifications(),
+                **edits,
                 newpw=[self.pw, self.newpw.text(), ""][self.protect.currentIndex()],
-                scope=scope if self.scope.isChecked() and any(self.modifications().values()) else None,
+                scope=scope,
                 compress=self.compress.isChecked(),
                 searchable=self.searchable.isChecked(),
             )
