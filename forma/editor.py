@@ -234,6 +234,7 @@ class Editor(QWidget):
         self.layers = []
         self.original = None
         self.saved = None
+        self.project_mode = False
         self.tones = (0,) * 9
         self.adjusting = False
         self.undo = []
@@ -436,13 +437,16 @@ class Editor(QWidget):
     def dirty(self):
         return bool(self.layers and self.saved != self.state())
 
+    def unsaved_message(self):
+        return "图层工程的改动尚未保存。" if self.project_mode else "图片改动尚未保存。"
+
     def open(self, paths, result=None):
         r = result or probe(self, [paths[0]], "image")
         if not r:
             return
         if len(paths) > 1 and r["items"][0].get("project"):
             return self.host.message("请单独打开一份图层工程。")
-        if self.dirty() and not self.host.confirm("当前图片还没保存，放弃更改并打开另一张吗？"):
+        if self.dirty() and not self.host.confirm(self.unsaved_message() + "放弃更改并打开另一个文件吗？"):
             return
         transition(self, -6)
         self.work.select(1)
@@ -452,6 +456,7 @@ class Editor(QWidget):
         self.tolerance.setValue(25)
         item = r["items"][0]
         project = item.get("project")
+        self.project_mode = bool(project)
         self.compare.setDown(False)
         self.compare.setText("按住看初稿" if project else "按住看原图")
         self.compare.setToolTip("与打开工程时的画面对比" if project else "与原图对比")

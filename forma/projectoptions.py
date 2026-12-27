@@ -17,6 +17,7 @@ class ProjectOptions(QWidget):
         super().__init__()
         self.editor = editor
         self.host = editor.host
+        self.submitted = self.recorded = 0
         layout = box(self, g=6)
         self.name = QLineEdit()
         self.name.setAccessibleName("图层工程文件名")
@@ -33,6 +34,7 @@ class ProjectOptions(QWidget):
         close.activated.connect(self.collapse)
 
     def reset(self, src):
+        self.recorded = self.submitted  # Ignore completions belonging to the previous canvas.
         self.editor.project_button.setChecked(False)
         self.name.clear()
         self.default_name = Path(src).stem
@@ -93,9 +95,14 @@ class ProjectOptions(QWidget):
         )
         # Layer edits are copy-on-write. Only the task thread serialises these pixels.
         job["_planes"] = tuple(layer.im for layer in ed.layers)
+        self.submitted += 1
+        request = self.submitted
 
         def saved():
-            if ed.state() == state:
+            # Undo may return to this revision. An older retry must not move the saved state back.
+            if request > self.recorded:
+                self.recorded = request
+                ed.project_mode = True
                 ed.saved = state
             try:
                 path.unlink(missing_ok=True)

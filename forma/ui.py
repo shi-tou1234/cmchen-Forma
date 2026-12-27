@@ -2170,11 +2170,14 @@ class Window(QMainWindow):
 
         def show_quality(i):
             qual.setVisible(RASTER[i] in ("jpg", "webp", "avif", "heic", "heif"))
-            hint.setText(
+            note = (
                 "透明部分会变白。选择 PNG 可保留透明背景。"
                 if RASTER[i] in ("jpg", "bmp") and im.getextrema()[3][0] < 255
                 else "只保存画面中可见的内容，原图会保留。"
             )
+            if self.editor.project_mode:
+                note += "如需保存图层改动，请用「保存图层工程」。"
+            hint.setText(note)
 
         fmt.currentIndexChanged.connect(show_quality)
         show_quality(0)
@@ -2182,7 +2185,7 @@ class Window(QMainWindow):
         state = self.editor.state()
 
         def mark_saved():
-            if self.editor.state() == state:
+            if not self.editor.project_mode and self.editor.state() == state:
                 self.editor.saved = state
 
         if not dialog.exec():
@@ -2214,7 +2217,7 @@ class Window(QMainWindow):
         if self.tasks.running or any(r["state"] == "等待中" for r in self.tasks.rows):
             issues.append("还有任务正在处理，关闭会取消任务。")
         if self.editor.dirty():
-            issues.append("图片改动尚未保存。")
+            issues.append(self.editor.unsaved_message())
         if self.pdf.dirty():
             issues.append("PDF 改动尚未保存。")
         if issues and not self.confirm("\n".join(issues) + "\n确定关闭吗？"):

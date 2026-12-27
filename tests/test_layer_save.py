@@ -7,6 +7,7 @@ from zipfile import ZipFile
 from PIL import Image
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QDialog, QLabel
 
 from forma.editor import Layer
 from test_ui import app as app, saved_files, wait_for, win as win
@@ -102,6 +103,28 @@ def test_save_captures_only_the_clicked_revision_while_editing_continues(win, ap
         info = json.loads(z.read("project.json"))
         assert info["tones"][1] == 11 and z.read("layers/00.rgba") == first
     assert ed.sliders[0].value() == 40 and ed.layers[0].im.getpixel((0, 0)) == (255, 0, 0, 255)
+    ed.go_back()
+    assert ed.dirty()
+    ed.go_back()
+    assert ed.project_mode and not ed.dirty() and ed.sliders[0].value() == 11
+
+
+def test_late_project_completion_cannot_replace_a_newer_save_or_reopened_photo(win, app, tmp_path, monkeypatch):
+    ed, photo = edit(win, app, tmp_path)
+    callbacks = []
+    monkeypatch.setattr(win, "enqueue", lambda jobs, saved, **kw: callbacks.append(saved) or True)
+    panel = ed.project_save
+    panel.submit()
+    ed.sliders[0].setValue(35)
+    panel.submit()
+    callbacks[1]()
+    callbacks[0]()
+    assert ed.project_mode and not ed.dirty() and ed.sliders[0].value() == 35
+    panel.submit()
+    win.import_paths([str(photo)], "image")
+    wait_for(app, lambda: win.reader is None)
+    callbacks[2]()
+    assert not ed.project_mode and not ed.dirty() and len(ed.layers) == 1
 
 
 def test_repeated_submit_only_queues_new_edits_and_still_allows_later_copies(win, app, tmp_path):
@@ -153,3 +176,36 @@ def test_project_mouse_open_shows_the_save_action_without_a_second_scroll(win, a
     assert button.isVisible() and viewport.rect().contains(button.mapTo(viewport, button.rect().bottomRight()))
     assert ed.project_button.hasFocus()
     assert win.width() == 360
+
+
+def test_flattened_export_never_discards_unsaved_project_edits(win, app, tmp_path, monkeypatch):
+    ed, _ = edit(win, app, tmp_path)
+    hints = []
+
+    def accept_image(dialog):
+        assert dialog.windowTitle() == "保存图片"
+        hints.append(" ".join(label.text() for label in dialog.findChildren(QLabel)))
+        return QDialog.Accepted
+
+    monkeypatch.setattr(QDialog, "exec", accept_image)
+    (photo,) = saved_files(win, app, ed.export)
+    assert not ed.dirty() and photo.suffix == ".png" and "工程" not in hints[-1]
+    ed.project_button.click()
+    (project,) = saved_files(win, app, ed.project_save.save)
+    initial = project.read_bytes()
+    prompts = []
+    win.confirm = lambda message: prompts.append(message) or False
+    for reopened in (False, True):
+        if reopened:
+            win.import_paths([str(project)], "image")
+            wait_for(app, lambda: win.reader is None)
+        ed.update_layer(1, opacity=27)
+        assert ed.dirty() and not ed.layers[1].visible
+        (exported,) = saved_files(win, app, ed.export)
+        assert ed.dirty() and "保存图层工程" in hints[-1]
+        with Image.open(exported) as image, Image.open(photo) as original:
+            assert image.convert("RGBA").tobytes() == original.convert("RGBA").tobytes()
+        assert project.read_bytes() == initial
+        assert not win.close() and "工程" in prompts[-1]
+        ed.go_back()
+        assert not ed.dirty() and ed.layers[1].opacity == 65
