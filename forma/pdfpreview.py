@@ -3,8 +3,17 @@
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer
-from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
-from PySide6.QtWidgets import QComboBox, QDialog, QLineEdit, QPushButton, QScrollArea
+from PySide6.QtGui import QColor, QKeySequence, QPixmap, QShortcut
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDialog,
+    QLineEdit,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSplitter,
+    QTextEdit,
+)
 
 from .pdfview import Sheet
 from .widgets import Worker, box, btn, combo, lbl, open_folder, row, spin
@@ -53,7 +62,10 @@ class PDFPreview(QDialog):
         self.query.returnPressed.connect(self.find)
         self.find_btn = btn("查找", self.find)
         self.find_btn.setEnabled(False)
-        layout.addWidget(row(self.query, self.find_btn))
+        self.text_btn = btn("查看文字", self.toggle_text, "link")
+        self.text_btn.setCheckable(True)
+        self.text_btn.setToolTip("对照本页画面核对文字，可选中复制。识别结果可能有误。")
+        layout.addWidget(row(self.query, self.find_btn, self.text_btn))
         self.page = spin(1, item["count"], "", 1)
         self.page.setAccessibleName("预览页码")
         self.page.setMinimumWidth(76)
@@ -66,7 +78,18 @@ class PDFPreview(QDialog):
         self.scroll.setAlignment(Qt.AlignCenter)
         self.scroll.setWidget(self.sheet)
         self.scroll.installEventFilter(self)
-        layout.addWidget(self.scroll, 1)
+        self.transcript = QPlainTextEdit()
+        self.transcript.setReadOnly(True)
+        self.transcript.setAccessibleName("本页文字，可选中复制")
+        self.transcript.hide()
+        self.splitter = QSplitter(Qt.Horizontal)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.addWidget(self.scroll)
+        self.splitter.addWidget(self.transcript)
+        layout.addWidget(self.splitter, 1)
+        self.text_limit = lbl("本页文字只显示前 3 万字符。", "muted", True)
+        self.text_limit.hide()
+        layout.addWidget(self.text_limit)
         self.status = lbl("", "muted", True)
         self.previous_match = btn("上一匹配页", lambda: self.jump(-1), "link")
         self.next_match = btn("下一匹配页", lambda: self.jump(1), "link")
@@ -94,6 +117,52 @@ class PDFPreview(QDialog):
         self.page.valueChanged.connect(self.request)
         self.resize(min(860, parent.window().width()), min(740, parent.window().height() - 26))
         self.display(data)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        direction = Qt.Vertical if self.width() < 660 else Qt.Horizontal
+        if self.splitter.orientation() != direction:
+            self.splitter.setOrientation(direction)
+            self.splitter.setSizes([600, 340])
+
+    def toggle_text(self):
+        enabled = self.text_btn.isChecked()
+        self.text_btn.setText("收起文字" if enabled else "查看文字")
+        self.transcript.setVisible(enabled)
+        if enabled:
+            self.splitter.setSizes([600, 340])
+            self.request()
+        else:
+            self.transcript.clear()
+            self.transcript.setExtraSelections([])
+            self.text_limit.hide()
+
+    def display_text(self, info):
+        if not self.text_btn.isChecked():
+            return
+        self.text_limit.setVisible(bool(info.get("text_truncated")))
+        self.transcript.setPlaceholderText(
+            "此 PDF 限制复制文字。"
+            if info.get("copy_restricted")
+            else "本页没有可选文字。扫描件可先导出可搜索 PDF。"
+        )
+        self.transcript.setPlainText(info.get("text", ""))
+        marks = []
+        if self.term and info.get("text"):
+            doc = self.transcript.document()
+            cursor = doc.find(self.term)
+            while not cursor.isNull() and len(marks) < 200:
+                mark = QTextEdit.ExtraSelection()
+                mark.cursor = cursor
+                mark.format.setBackground(QColor("#ffdf81"))
+                mark.format.setForeground(QColor("#23201a"))
+                marks.append(mark)
+                cursor = doc.find(self.term, cursor)
+        self.transcript.setExtraSelections(marks)
+        if marks:
+            cursor = marks[0].cursor
+            cursor.clearSelection()
+            self.transcript.setTextCursor(cursor)
 
     def step_file(self, delta):
         index = self.files.currentIndex() + delta
@@ -156,6 +225,11 @@ class PDFPreview(QDialog):
         self.navigation()
         self.pending = self.page.value() - 1
         self.sheet.hide()
+        if self.text_btn.isChecked():
+            self.text_limit.hide()
+            self.transcript.clear()
+            self.transcript.setExtraSelections([])
+            self.transcript.setPlaceholderText("正在读取本页文字…")
         self.status.setText("正在查找…" if self.matches is None else f"正在读取第 {self.page.value()} 页…")
         if self.worker:
             self.worker.stop.set()
@@ -170,6 +244,7 @@ class PDFPreview(QDialog):
             options=dict(
                 view="preview",
                 pdf_only=True,
+                include_text=self.text_btn.isChecked(),
                 page=self.pending,
                 pw=self.pw,
                 query=self.term,
@@ -193,6 +268,7 @@ class PDFPreview(QDialog):
             return
         if task.error:
             self.status.setText(task.error[:160])
+            self.transcript.setPlaceholderText("未读取到本页文字。")
             return
         self.display(task.result)
 
@@ -210,6 +286,7 @@ class PDFPreview(QDialog):
         pm.loadFromData(result["previews"]["image"])
         self.sheet.page = pm
         self.sheet.show()
+        self.display_text(info)
         self.navigation()
         self.redraw()
         self.scroll.verticalScrollBar().setValue(0)
@@ -246,4 +323,5 @@ class PDFPreview(QDialog):
             self.worker.wait()
             self.worker = None
         self.pw = ""
+        self.transcript.clear()
         super().done(result)

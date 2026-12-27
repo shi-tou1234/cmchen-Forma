@@ -49,6 +49,13 @@ def preview_page(doc, item, opts, progress):
             number = next((n for n in matches if n >= number), matches[0])
     page = doc[number]
     item["page"] = number
+    if opts.get("include_text"):
+        if doc.permissions & fitz.PDF_PERM_COPY:
+            text = re.sub(r"\n{3,}", "\n\n", page.get_text(sort=True).strip())
+            item["text"] = text[:30_000]
+            item["text_truncated"] = len(text) > 30_000
+        else:
+            item["copy_restricted"] = True
     if query:
         # The source document is never saved. Bound the annotation used just for rendering.
         hits = page.search_for(query)
