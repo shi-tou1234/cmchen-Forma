@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 from .core import MAX_WORKSPACE_PAGES, PDFOUT, destination, output_stem
 from .duplex import DuplexDialog
 from .motion import Check, Counter, transition
-from .pdfoptions import SplitOptions, searchable_option
+from .pdfoptions import SplitOptions, bookmark_option, searchable_option
 from .widgets import (
     Location,
     Panes,
@@ -154,6 +154,7 @@ class PDFView(QWidget):
         self.thumbs = {}
         self.photo_rows = set()
         self.tiff_rows = set()
+        self.bookmark_rows = set()
         self.ink = []
         self.marked_pages = set()
         self.cached = None
@@ -258,6 +259,9 @@ class PDFView(QWidget):
         self.searchable = searchable_option()
         self.searchable.toggled.connect(self.changed)
         r.addWidget(self.searchable)
+        self.bookmarks = bookmark_option()
+        self.bookmarks.toggled.connect(self.update_count)
+        r.addWidget(self.bookmarks)
         self.quality = spin(85, 100, " %", 1)
         self.quality.setAccessibleName("画质")
         self.dpi = spin(144, 600, " dpi", 36)
@@ -569,6 +573,7 @@ class PDFView(QWidget):
             self.ocr.setCurrentIndex(0)
             self.compress.setChecked(False)
             self.searchable.setChecked(False)
+            self.bookmarks.setChecked(False)
             self.toggle.setChecked(False)
             self.dpi.setValue(144)
             self.quality.setValue(85)
@@ -783,12 +788,16 @@ class PDFView(QWidget):
             if self.renumber:
                 self.photo_rows.clear()
                 self.tiff_rows.clear()
+                self.bookmark_rows.clear()
             for i in range(total):
                 item = self.pages.item(i)
                 if scoped and self.marked(item):
                     marked.append(i + 1)
                 if self.renumber:
-                    kind = self.items[item.data(Qt.UserRole)[0]]["kind"]
+                    source = self.items[item.data(Qt.UserRole)[0]]
+                    kind = source["kind"]
+                    if source.get("has_bookmarks"):
+                        self.bookmark_rows.add(i)
                     if kind == "tiff":
                         self.tiff_rows.add(i)
                     elif kind != "pdf":
@@ -812,6 +821,9 @@ class PDFView(QWidget):
         t = PDFOUT[self.target.currentIndex()]
         editing = t in ("pdf", "split")
         only = total > 1 and self.only.isChecked()
+        self.bookmarks.setVisible(
+            editing and bool(self.bookmark_rows) and (not only or not self.bookmark_rows.isdisjoint(rows))
+        )
         self.save_btn.setText(
             f"保存选中的 {n} 页" if only else f"保存全部 {total} 页" if total > 1 else "保存副本"
         )
@@ -835,6 +847,8 @@ class PDFView(QWidget):
             warnings.append("保存后无需密码即可打开。")
         if editing and self.searchable.isChecked():
             warnings.append("识别中英文，跳过已有文字的页。")
+        if not self.bookmarks.isHidden() and self.bookmarks.isChecked():
+            warnings.append("仅保留本份书签。")
         if changes:
             if editing:
                 if not pinned:
@@ -1002,6 +1016,7 @@ class PDFView(QWidget):
                 scope=scope,
                 compress=self.compress.isChecked(),
                 searchable=self.searchable.isChecked(),
+                bookmarks=self.bookmarks.isChecked() and not self.bookmarks.isHidden(),
             )
         state = self.state()
 

@@ -61,6 +61,12 @@ def test_large_worksheet_preview_limits_rows_columns_and_value_length(tmp_path):
     assert data["previews"] == {}
 
 
+def test_preview_uses_detected_workbook_format_even_when_extension_differs(tmp_path):
+    source = sample(tmp_path).rename(tmp_path / "归档.dat")
+    grid = engine.execute(preview(source), tmp_path)["items"][0]["sample"]
+    assert grid["rows"][1][0] == "001"
+
+
 def test_modified_source_or_non_workbook_cannot_be_sampled(tmp_path):
     src = sample(tmp_path)
     job = preview(src)
@@ -89,6 +95,7 @@ def test_inline_preview_is_opt_in_read_only_and_follows_selection(win, app, tmp_
     view.sample_btn.click()
     wait_for(app, lambda: grid.rowCount() == 2)
     assert not view.cover.isVisible() and grid.isVisible()
+    assert not display.status.isVisible() and "缓存" in view.sample_btn.toolTip()
     assert "登记" in display.caption.text() and grid.item(1, 0).text() == "001"
     assert grid.editTriggers() == QAbstractItemView.NoEditTriggers
     assert grid.horizontalHeaderItem(2).text() == "C" and grid.accessibleName()
@@ -102,6 +109,7 @@ def test_inline_preview_is_opt_in_read_only_and_follows_selection(win, app, tmp_
     assert grid.item(1, 0).text() == "0009" and "复核 明细" in display.caption.text()
     view.sheets.picker.setCurrentIndex(2)
     wait_for(app, lambda: "空白" in display.status.text())
+    assert display.status.isVisible()
     assert not grid.rowCount() and not grid.isVisible()
     view.sample_btn.click()
     assert display.isHidden() and view.cover.isVisible()

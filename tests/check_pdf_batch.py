@@ -34,9 +34,10 @@ def check_split(root):
     with fitz.open() as doc:
         for n in range(1, MAX_PAGES + 1):
             doc.new_page(width=175, height=220).insert_text((16, 36), f"F-{n:04}")
+        doc.set_toc([[1 if n % 10 == 1 else 2, f"归档 {n:04}", n] for n in range(1, MAX_PAGES + 1)])
         doc.save(src, deflate=True)
     before = hashlib.sha256(src.read_bytes()).digest()
-    pieces = process(root, [src], "split", split_every=1)
+    pieces = process(root, [src], "split", split_every=1, bookmarks=True)
     assert len(pieces) == MAX_PAGES
     (package,) = process(root, pieces, "pack")
     with zipfile.ZipFile(package) as archive:
@@ -45,8 +46,9 @@ def check_split(root):
             assert name == f"成品-{i:04}.pdf"
             with fitz.open(stream=archive.read(name), filetype="pdf") as doc:
                 assert len(doc) == 1 and doc[0].get_text().strip() == f"F-{i:04}"
+                assert doc.get_toc() == [[1, f"归档 {i:04}", 1]]
     assert hashlib.sha256(src.read_bytes()).digest() == before
-    print("Split and ZIP OK", MAX_PAGES, flush=True)
+    print("Split, bookmarks and ZIP OK", MAX_PAGES, flush=True)
 
 
 def check_scans(root):

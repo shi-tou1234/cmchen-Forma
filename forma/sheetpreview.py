@@ -39,6 +39,7 @@ class SampleGrid(QWidget):
         self.value.setToolTip("")
         self.value.hide()
         self.status.clear()
+        self.status.show()
 
     def show_sample(self, data, *, note, empty):
         rows = data["rows"]
@@ -72,9 +73,10 @@ class SampleGrid(QWidget):
             limits.append("A 至 Z 列")
         if data["shortened"]:
             limits.append("每格最多 160 字符")
-        if limits:
+        if limits and note:
             note += "仅显示" + "、".join(limits) + "。"
-        self.status.setText(note)
+        self.status.setText(note or "  ·  ".join(limits))
+        self.status.setVisible(bool(note or limits))
 
     def current(self, r, c):
         if r < 0 or c < 0:
@@ -170,4 +172,4 @@ class SheetPreview(SampleGrid):
         if self.nav.isHidden():
             self.caption.setText(f"{data['number']} / {data['count']}  ·  {data['title']}")
             self.caption.show()
-        self.show_sample(data, note="只读预览，公式取缓存值。", empty="这张工作表是空白表。")
+        self.show_sample(data, note="", empty="空白工作表")
