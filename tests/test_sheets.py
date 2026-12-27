@@ -7,9 +7,12 @@ from pathlib import Path
 
 import pytest
 from openpyxl import Workbook
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 
 from forma import engine, office, sheets
 from forma.jobs import run
+from test_ui import app as app, saved_files, win as win
 
 
 def sample(root, name="材料", *, hidden_first=False):
@@ -148,3 +151,80 @@ def test_aggregate_sheet_limit_fails_before_publishing_any_csv(tmp_path, monkeyp
     with pytest.raises(ValueError, match="单元格"):
         engine.execute(job(source, "all"), scratch)
     assert not list(tmp_path.glob("*.csv"))
+
+
+def test_docs_selects_one_visible_sheet_by_keyboard_and_clears_names(win, app, tmp_path):
+    source = sample(tmp_path, hidden_first=True)
+    win.goto(3)
+    win.resize(360, 600)
+    view = win.docs
+    view.open([str(source)])
+    view.folder.setText(str(tmp_path))
+    view.target.setCurrentIndex(view.outputs.index("csv"))
+    view.work.select(1)
+    app.processEvents()
+    picker = view.sheets.picker
+    assert picker.isVisible() and picker.accessibleName()
+    assert "登记" in picker.currentText() and picker.currentData() == 1
+    assert picker.count() == 4 and "3 张" in view.file_desc.text()
+    assert "隐藏" in view.sheets.hint.text() and "缓存" in view.sheets.hint.text()
+    assert all("内部-" not in picker.itemText(i) for i in range(picker.count()))
+    picker.setFocus()
+    QTest.keyClick(picker, Qt.Key_Down)
+    assert picker.currentData() == 2 and "复核 明细" in picker.currentText()
+    assert "1 份 CSV" in view.review.text() and win.width() == 360
+    (file,) = saved_files(win, app, view.start)
+    assert file.name == "材料.csv" and read_rows(file)[1][0] == "0009"
+    assert "复核 明细" not in win.settings.value("history", "")
+    view.clear()
+    assert picker.count() == 0 and not picker.toolTip()
+
+
+def test_batch_export_recalculates_scope_and_clears_stale_sheet_numbers(win, app, tmp_path):
+    a = sample(tmp_path, "甲")
+    b = sample(tmp_path, "乙", hidden_first=True)
+    view = win.home
+    view.open([str(a), str(b)])
+    view.folder.setText(str(tmp_path))
+    view.target.setCurrentIndex(view.outputs.index("csv"))
+    picker = view.sheets.picker
+    assert picker.count() == 2
+    view.table.selectRow(0)
+    picker.setCurrentIndex(2)
+    assert picker.currentData() == 3
+    view.table.selectRow(1)
+    assert picker.currentData() == 1 and picker.count() == 4
+    view.table.clearSelection()
+    picker.setCurrentIndex(picker.findData("all"))
+    assert "6 份 CSV" in view.review.text()
+    files = saved_files(win, app, view.start)
+    assert len(files) == 6
+    assert {p.name for p in files} == {f"{name}-{i:04}.csv" for name in ("甲", "乙") for i in range(1, 4)}
+    assert all("不导出" not in p.read_text(encoding="utf-8-sig") for p in files)
+
+
+def test_worksheet_options_do_not_apply_to_other_formats_or_a_simple_workbook(win, tmp_path):
+    source = sample(tmp_path)
+    view = win.home
+    view.open([str(source)])
+    view.target.setCurrentIndex(view.outputs.index("csv"))
+    assert not view.sheets.isHidden()
+    view.sheets.picker.setCurrentIndex(view.sheets.picker.findData("all"))
+    view.clear()
+    path = tmp_path / "One.xlsx"
+    book = Workbook()
+    book.active.append([1, 2])
+    book.save(path)
+    view.open([str(path)])
+    view.target.setCurrentIndex(view.outputs.index("csv"))
+    assert view.sheets.isHidden() and view.sheets.picker.count() == 0
+    assert not view.sheets.options()
+    view.clear()
+    view.open([str(source)])
+    view.target.setCurrentIndex(view.outputs.index("csv"))
+    assert view.sheets.picker.currentData() == 1
+    view.clear()
+    csv_file = tmp_path / "One.csv"
+    csv_file.write_text("name,id\nForma,002", encoding="utf-8")
+    view.open([str(csv_file)])
+    assert view.sheets.isHidden() and view.sheets.options() == {}

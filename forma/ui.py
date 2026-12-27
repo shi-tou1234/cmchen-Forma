@@ -62,6 +62,7 @@ from .editor import Editor
 from .motion import TAP, TRAVEL, Check, Counter, Indicator, Progress, Tween, color, transition
 from .pdfoptions import SplitOptions, searchable_option
 from .pdfview import PDFView
+from .sheetoptions import SheetOptions
 from .widgets import (
     Elided,
     Location,
@@ -417,6 +418,9 @@ class Convert(QWidget):
         props.addWidget(self.split)
         self.ocr = combo(["自动识别扫描页中的文字", "只读取能选中的文字", "重新识别每一页"])
         props.addWidget(self.ocr)
+        self.sheets = SheetOptions()
+        self.sheets.changed.connect(self.review_options)
+        props.addWidget(self.sheets)
         self.direction = combo(["上下拼接", "左右拼接"])
         props.addWidget(self.direction)
         self.duration = spin(300, 60000, " 毫秒", 20)
@@ -661,6 +665,8 @@ class Convert(QWidget):
                 info = f"超过 {MAX_PAGES} 页"
             elif item.get("count"):
                 info = f"{item['count']} 页"
+            elif item.get("worksheets"):
+                info = f"{len(item['worksheets'])} 张可见工作表"
             elif item.get("dims"):
                 info = " × ".join(map(str, item["dims"]))
             expected = {"jpeg": "jpg", "tif": "tiff", "heif": "heic", "htm": "html", "markdown": "md"}.get(
@@ -696,6 +702,7 @@ class Convert(QWidget):
             self.table.update_control(idx)
         if not n:
             self.password.clear()
+            self.sheets.set_items([])
             self.target.clear()
             self.menu_signature = None
             return
@@ -783,6 +790,7 @@ class Convert(QWidget):
         self.password.setVisible(locked)
         self.split.setVisible(t == "split")
         self.ocr.setVisible(pdf and t in ("txt", "md", "docx"))
+        self.sheets.set_items(active if t == "csv" and kinds == {"xlsx"} else [])
         self.frame.setVisible(t == "animate")
         self.direction.setVisible(t == "join")
         self.dims.setVisible(imgs)
@@ -823,7 +831,7 @@ class Convert(QWidget):
         elif t == "csv" and pdf:
             msg = "适合有边框的表格，暂不支持扫描件。"
         elif t == "csv":
-            msg = "只保留第一张表中的内容。"
+            msg = "只保留第一张表中的内容。" if self.sheets.isHidden() else ""
         elif n > 1:
             msg = f"分别保存 {n} 个文件。"
         else:
@@ -879,6 +887,8 @@ class Convert(QWidget):
         if self.target.currentData() == "split":
             self.start.setEnabled(self.split.review_batch(self.current_items()))
         hints = []
+        if not self.sheets.isHidden():
+            hints.append(self.sheets.review())
         if not self.searchable.isHidden() and self.searchable.isChecked():
             hints.append("识别中英文，跳过已有文字的页")
         if not self.limit.isHidden() and self.kb.value():
@@ -973,6 +983,8 @@ class Convert(QWidget):
         opts = self.options_for_save()
         if t == "split":
             opts.update(self.split.options())
+        if t == "csv":
+            opts.update(self.sheets.options())
         self.submit_items(t, opts)
 
     def options_for_save(self):
