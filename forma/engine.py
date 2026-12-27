@@ -93,7 +93,7 @@ def probe(paths, opts, work, progress):
     if mode == "pdf":
         return pdf_thumbnails(paths, opts, work, progress)
     cover = not mode and opts.get("cover") and len(paths) == 1
-    if mode:
+    if mode and mode != "sheet":
         from . import images, pdf
     for i, path in enumerate(paths):
         progress(int(i / len(paths) * 90))
@@ -136,7 +136,12 @@ def probe(paths, opts, work, progress):
                         item["count"] = tiff_count(header)
             if cover and (item.get("dims") or k == "svg"):
                 save_cover(work, path, k)
-            if mode == "compare" and k in IMAGE:
+            if mode == "sheet":
+                from .sheets import preview_sheet
+
+                require(k == "xlsx", "工作表预览只支持 XLSX 文件。")
+                item["sample"] = preview_sheet(path, opts.get("sheet", 1))
+            elif mode == "compare" and k in IMAGE:
                 fmt = opts["format"]
                 require(fmt in ("jpg", "webp", "avif", "heic", "heif"), "此格式不支持压缩对比")
                 settings = opts["settings"]

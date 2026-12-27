@@ -2,7 +2,7 @@
 
 import csv
 import zipfile
-from contextlib import closing
+from contextlib import closing, contextmanager
 from itertools import chain, repeat
 
 from defusedxml import ElementTree as ET
@@ -77,37 +77,82 @@ def check_size(rows, columns, remaining):
     require(rows * columns <= remaining, "导出范围合计超过 500 万个单元格，请减少工作表或缩小范围。")
 
 
-def write_sheet(sheet, dest, remaining):
+def worksheet_rows(sheet, remaining=None):
     width = sheet.max_column or 0
-    check_size(sheet.max_row or 0, width, remaining)
+    if remaining is not None:
+        check_size(sheet.max_row or 0, width, remaining)
     # Some producers omit the dimension or leave it at A1. Reading through
     # the actual rows prevents silent truncation in read-only mode.
     sheet.reset_dimensions()
-    rows = 0
+    for n, values in enumerate(sheet.values, 1):
+        width = max(width, len(values))
+        if remaining is not None:
+            check_size(n, width, remaining)
+        yield n * width, chain(map(csv_value, values), repeat("", width - len(values)))
+
+
+def write_sheet(sheet, dest, remaining):
+    cells = 0
     with dest.open("w", encoding="utf-8-sig", newline="") as stream:
         writer = csv.writer(stream)
-        for rows, values in enumerate(sheet.values, 1):
-            width = max(width, len(values))
-            check_size(rows, width, remaining)
-            writer.writerow(chain(map(csv_value, values), repeat("", width - len(values))))
-        if not rows:
+        for cells, values in worksheet_rows(sheet, remaining):
+            writer.writerow(values)
+        if not stream.tell():
             writer.writerow([])  # A blank CSV still represents one visible worksheet.
-    return rows * width
+    return cells
 
 
-def export_csv(src, selection, out, progress):
-    """Select by one-based visible ordinal. Titles never become paths or job notes."""
+@contextmanager
+def open_sheets(src):
     from openpyxl import load_workbook
 
     with closing(load_workbook(src, read_only=True, data_only=True, keep_links=False)) as book:
         sheets = [s for s in book.worksheets if s.sheet_state == "visible"]
         require(sheets, "文件中没有可导出的可见工作表。")
+        yield sheets
+
+
+def selected_sheet(sheets, number):
+    require(type(number) is int and 1 <= number <= len(sheets), "请选择有效的可见工作表。")
+    return sheets[number - 1]
+
+
+def sample_rows(rows):
+    """Keep only a small, plain-text table in the worker response."""
+    sample = dict(rows=[], more_rows=False, more_columns=False, shortened=False)
+    for i, values in enumerate(rows):
+        if i == 100:
+            sample["more_rows"] = True
+            break
+        row = []
+        for j, value in enumerate(values):
+            if j == 26:
+                sample["more_columns"] = True
+                break
+            text = "" if value is None else str(value)
+            if len(text) > 160:
+                text = text[:159] + "…"
+                sample["shortened"] = True
+            row.append(text)
+        sample["rows"].append(row)
+    return sample
+
+
+def preview_sheet(src, number):
+    with open_sheets(src) as sheets:
+        sheet = selected_sheet(sheets, number)
+        data = sample_rows(values for _, values in worksheet_rows(sheet))
+        return dict(data, title=sheet.title[:160], number=number, count=len(sheets))
+
+
+def export_csv(src, selection, out, progress):
+    """Select by one-based visible ordinal. Titles never become paths or job notes."""
+    with open_sheets(src) as sheets:
         separate = selection == "all"
         if separate:
             require(len(sheets) <= MAX_PACK_FILES, f"一次最多导出 {MAX_PACK_FILES} 张工作表。")
         else:
-            require(type(selection) is int and 1 <= selection <= len(sheets), "请选择有效的可见工作表。")
-            sheets = [sheets[selection - 1]]
+            sheets = [selected_sheet(sheets, selection)]
         remaining = MAX_CELLS
         for i, sheet in enumerate(sheets, 1):
             dest = out("csv", f"-{i:04}") if separate else out("csv")
