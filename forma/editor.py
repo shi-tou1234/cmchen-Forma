@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
 from .errors import FormaError
 from .images import edit
 from .motion import Check, Counter, transition
-from .project import CANVAS_LIMIT, canvas_fits, clean_layer_name, validate_layer_name
+from .project import CANVAS_LIMIT, canvas_fits, layer_name
 from .projectoptions import ProjectOptions
 from .widgets import (
     Panes,
@@ -638,9 +638,8 @@ class Editor(QWidget):
             self.append_layer(name)
 
     def append_layer(self, name, image=None):
-        name = clean_layer_name(name)
         try:
-            validate_layer_name(name)
+            name = layer_name(name, normalize=True)
         except FormaError as error:
             self.host.message(str(error))
             return

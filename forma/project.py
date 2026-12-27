@@ -25,16 +25,13 @@ def canvas_fits(dims, count):
     )
 
 
-def clean_layer_name(name):
-    """Keep v1 names readable when pasting text or using an image filename."""
-    return "".join(c if c.isprintable() or c == "　" else " " for c in name)
-
-
-def validate_layer_name(name):
-    require(
-        isinstance(name, str) and 0 < len(name) <= 512 and name == clean_layer_name(name),
-        "请用 1 至 512 个可显示字符命名图层。",
-    )
+def layer_name(name, *, normalize=False):
+    """Normalize new editor labels only. Stored v1 names must already be valid."""
+    error = "请用 1 至 512 个可显示字符命名图层。"
+    require(isinstance(name, str) and 0 < len(name) <= 512, error)
+    clean = "".join(c if c.isprintable() or c == "　" else " " for c in name)
+    require(normalize or name == clean, error)
+    return clean
 
 
 def validate(info):
@@ -56,7 +53,7 @@ def validate(info):
         require(type(v) is int and (0 if i >= 6 else -100) <= v <= 100, INVALID)
     for layer in layers:
         require(isinstance(layer, dict) and layer.keys() == {"name", "visible", "opacity"}, INVALID)
-        validate_layer_name(layer["name"])
+        layer_name(layer["name"])
         require(type(layer["visible"]) is bool, INVALID)
         require(type(layer["opacity"]) is int and 0 <= layer["opacity"] <= 100, INVALID)
     return 4 * w * h
