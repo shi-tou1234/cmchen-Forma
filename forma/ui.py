@@ -54,6 +54,7 @@ from .core import (
 )
 from .editor import Editor
 from .motion import TAP, TRAVEL, Check, Counter, Indicator, Progress, Tween, color, transition
+from .pdfoptions import SplitOptions
 from .pdfview import PDFView
 from .widgets import (
     Elided,
@@ -393,6 +394,9 @@ class Convert(QWidget):
         self.password.setPlaceholderText("输入这份 PDF 的打开密码")
         self.password.setClearButtonEnabled(True)
         props.addWidget(self.password)
+        self.split = SplitOptions(allow_manual=False)
+        self.split.changed.connect(self.review_options)
+        props.addWidget(self.split)
         self.ocr = combo(["自动识别扫描页中的文字", "只读取能选中的文字", "重新识别每一页"])
         props.addWidget(self.ocr)
         self.direction = combo(["上下拼接", "左右拼接"])
@@ -506,6 +510,7 @@ class Convert(QWidget):
         self.cut.setChecked(False)
         self.strip.setChecked(True)
         self.compress.setChecked(False)
+        self.split.reset()
         self.dpi.setValue(144)
         self.ocr.setCurrentIndex(0)
         self.direction.setCurrentIndex(0)
@@ -749,6 +754,7 @@ class Convert(QWidget):
         self.name.setPlaceholderText("文件名，可留空" if group or n == 1 else "统一命名，可留空")
         locked = any(i.get("locked") for i in active)
         self.password.setVisible(locked)
+        self.split.setVisible(t == "split")
         self.ocr.setVisible(pdf and t in ("txt", "md", "docx"))
         self.frame.setVisible(t == "animate")
         self.direction.setVisible(t == "join")
@@ -777,7 +783,9 @@ class Convert(QWidget):
             msg = f"按列表顺序合成{result}。用 ↑ ↓ 调整顺序。"
         elif t == "images":
             msg = "只提取文档里的图片。要保存整页，请选「每页转成 PNG 图片」。"
-        elif t in ("split", "frames") or (not imgs and t in RASTER):
+        elif t == "split":
+            msg = "每份自动编号。指定在哪几页后拆分，请到「整理 PDF」。"
+        elif t == "frames" or (not imgs and t in RASTER):
             msg = "自动按顺序编号，分别保存。"
         elif t == "docx" and pdf:
             msg = "文字可以编辑，复杂排版可能变化。"
@@ -818,6 +826,8 @@ class Convert(QWidget):
     def review_options(self, *_):
         if not self.items:
             return
+        if self.target.currentData() == "split":
+            self.start.setEnabled(self.split.review_batch(self.current_items()))
         hints = []
         if not self.limit.isHidden() and self.kb.value():
             hints.append(f"每张 ≤ {self.kb.value()} KB")
@@ -908,6 +918,8 @@ class Convert(QWidget):
             self.password.setPlaceholderText("请先输入打开密码")
             return
         opts = self.options_for_save()
+        if t == "split":
+            opts.update(self.split.options())
         self.submit_items(t, opts)
 
     def options_for_save(self):

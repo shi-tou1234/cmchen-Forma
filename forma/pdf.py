@@ -8,7 +8,7 @@ from io import BytesIO
 import pymupdf as fitz
 
 from . import images
-from .core import IMAGE, MAX_PAGES, TESS, check_pixels, detect, require
+from .core import IMAGE, MAX_PAGES, TESS, check_pixels, detect, require, split_ranges
 
 
 def opened(stack, path, pw=""):
@@ -191,6 +191,8 @@ def convert(paths, kinds, target, o, out, progress):
         if pages is None:
             pages = [[i, j, 0] for i, d in enumerate(inputs) for j in range(len(d))]
         require(0 < len(pages) <= MAX_PAGES, "请选择 1 至 2000 页")
+        if target == "split":
+            groups = split_ranges(len(pages), o.get("split_every", 1), o.get("split_after"))
         stamp = load_stamp(o)
         for n, (i, j, rot) in enumerate(pages):
             require(0 <= i < len(inputs) and 0 <= j < len(inputs[i]), "页号无效，源文档可能已变更")
@@ -212,16 +214,19 @@ def convert(paths, kinds, target, o, out, progress):
             return "已另存加密副本" if o.get("newpw") else "已另存未加密副本"
         if target in ("txt", "md", "docx"):
             return text_export(doc, target, o, out, progress)
+        if target == "split":
+            for i, (start, stop) in enumerate(groups, 1):
+                with fitz.open() as part:
+                    part.insert_pdf(doc, from_page=start, to_page=stop - 1)
+                    write(part, out("pdf", f"-{i:04}"), o)
+                progress(30 + 65 * i // len(groups))
+            return f"已拆分为 {len(groups)} 份 PDF"
         tables = []
         seen = set()
         for i, p in enumerate(doc):
             progress(30 + int(65 * i / len(doc)))
             suffix = f"-{i + 1:04}"
-            if target == "split":
-                with fitz.open() as d:
-                    d.insert_pdf(doc, from_page=i, to_page=i)
-                    write(d, out("pdf", suffix), o)
-            elif target == "images":
+            if target == "images":
                 for info in p.get_images():
                     xref = info[0]
                     if not xref or xref in seen:

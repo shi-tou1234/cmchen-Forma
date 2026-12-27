@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from .core import PDFOUT, destination, output_stem
 from .duplex import DuplexDialog
 from .motion import Check, Counter, transition
+from .pdfoptions import SplitOptions
 from .widgets import (
     Location,
     Panes,
@@ -207,6 +208,9 @@ class PDFView(QWidget):
         r.addWidget(self.target)
         self.only = Check("只保存选中的页面")
         r.addWidget(self.only)
+        self.split = SplitOptions()
+        self.split.changed.connect(self.update_count)
+        r.addWidget(self.split)
         self.ocr = combo(["自动识别扫描页中的文字", "只读取能选中的文字", "重新识别每一页"])
         self.ocr.currentIndexChanged.connect(self.target_changed)
         r.addWidget(self.ocr)
@@ -308,6 +312,7 @@ class PDFView(QWidget):
         t = PDFOUT[self.target.currentIndex()]
         editing = t in ("pdf", "split")
         text = t in ("docx", "md", "txt")
+        self.split.setVisible(t == "split")
         self.ocr.setVisible(text)
         self.compress.setVisible(editing)
         self.res.setVisible(t in ("png", "jpg", "webp") or (editing and self.compress.isChecked()))
@@ -324,7 +329,7 @@ class PDFView(QWidget):
             else "只取文档里的图片。要保存整页，请选「每页转成 PNG 图片」。"
             if t == "images"
             else "每页单独保存，文件名自动编号。"
-            if t in ("png", "webp", "jpg", "split")
+            if t in ("png", "webp", "jpg")
             else ""
         )
         self.explain.setText(msg)
@@ -505,6 +510,7 @@ class PDFView(QWidget):
             self.remove_signature()
             self.margin.setValue(0)
             self.only.setChecked(False)
+            self.split.reset()
             self.scope.setChecked(True)
             self.target.setCurrentIndex(0)
             self.ocr.setCurrentIndex(0)
@@ -726,7 +732,8 @@ class PDFView(QWidget):
         self.retarget.setText(
             f"改为修改第 {selected[0].row() + 1} 页" if n == 1 else f"改为修改选中的 {n} 页"
         )
-        self.save_btn.setEnabled((not only or bool(n)) and not (pinned and not marked) and not outside)
+        split_ok = t != "split" or self.split.review(n if only else total)
+        self.save_btn.setEnabled(split_ok and (not only or bool(n)) and not (pinned and not marked) and not outside)
         warnings = []
         if only and not n:
             warnings.append("请在左侧选择要保存的页面。")
@@ -880,6 +887,8 @@ class PDFView(QWidget):
             ocr=[1, 0, 2][self.ocr.currentIndex()],
         )
         if t in ("pdf", "split"):
+            if t == "split":
+                opts.update(self.split.options())
             if self.protect.currentIndex() == 1 and not self.newpw.text():
                 self.work.select(2)
                 self.newpw.setFocus()
