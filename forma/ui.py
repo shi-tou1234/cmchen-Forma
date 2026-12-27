@@ -60,7 +60,7 @@ from .core import (
 )
 from .editor import Editor
 from .motion import TAP, TRAVEL, Check, Counter, Indicator, Progress, Tween, color, transition
-from .pdfoptions import SplitOptions, searchable_option
+from .pdfoptions import SplitOptions, bookmark_option, searchable_option
 from .pdfview import PDFView
 from .widgets import (
     Elided,
@@ -434,6 +434,9 @@ class Convert(QWidget):
         self.searchable = searchable_option()
         self.searchable.toggled.connect(self.review_options)
         props.addWidget(self.searchable)
+        self.bookmarks = bookmark_option()
+        self.bookmarks.toggled.connect(self.review_options)
+        props.addWidget(self.bookmarks)
         props.addSpacing(3)
         props.addWidget(lbl("保存到", "h2"))
         self.folder = Location(host)
@@ -532,6 +535,7 @@ class Convert(QWidget):
         self.strip.setChecked(True)
         self.compress.setChecked(False)
         self.searchable.setChecked(False)
+        self.bookmarks.setChecked(False)
         self.split.reset()
         self.dpi.setValue(144)
         self.ocr.setCurrentIndex(0)
@@ -790,6 +794,7 @@ class Convert(QWidget):
         lossy = t in ("jpg", "webp", "heic", "heif", "avif")
         self.compress.setVisible(pdfout)
         self.searchable.setVisible(pdfout)
+        self.bookmarks.setVisible(pdfout and (locked or any(i.get("has_bookmarks") for i in active)))
         self.qual.setVisible(lossy or (pdfout and self.compress.isChecked()))
         self.res.setVisible(
             (pdfout and (not pdf or self.compress.isChecked())) or (not imgs and t in RASTER)
@@ -881,6 +886,8 @@ class Convert(QWidget):
         hints = []
         if not self.searchable.isHidden() and self.searchable.isChecked():
             hints.append("识别中英文，跳过已有文字的页")
+        if not self.bookmarks.isHidden() and self.bookmarks.isChecked():
+            hints.append("只保留指向本份页面的书签")
         if not self.limit.isHidden() and self.kb.value():
             hints.append(f"每张 ≤ {self.kb.value()} KB")
         if not self.dims.isHidden() and (self.width.value() or self.height.value()):
@@ -989,6 +996,7 @@ class Convert(QWidget):
             cut=self.cut.isChecked() and not self.cut.isHidden(),
             compress=self.compress.isChecked() and not self.compress.isHidden(),
             searchable=self.searchable.isChecked() and not self.searchable.isHidden(),
+            bookmarks=self.bookmarks.isChecked() and not self.bookmarks.isHidden(),
             ocr=[1, 0, 2][self.ocr.currentIndex()] if not self.ocr.isHidden() else 0,
             pw=self.password.text() if not self.password.isHidden() else "",
         )
@@ -1004,6 +1012,8 @@ class Convert(QWidget):
             if not name:
                 name = Path(group[0]["path"]).stem + ("-合成" if len(group) > 1 else "")
             params = opts.copy()
+            if not any(item.get("has_bookmarks") or item.get("locked") for item in group):
+                params["bookmarks"] = False
             if group[0]["kind"] in COM_APPS["ms"] and t in ("pdf", "png", "jpg"):
                 params["engine"] = self.host.engine
             if not any(x.get("locked") for x in group):

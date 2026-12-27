@@ -23,6 +23,7 @@ from .core import (
     reserve_name,
     safe_name,
 )
+from .pdfbookmarks import has_bookmarks
 
 
 def source_info(path, kind):
@@ -48,6 +49,8 @@ def pdf_thumbnails(paths, opts, work, progress):
             doc = pdf.opened(stack, path, opts.get("pw", "")) if kind == "pdf" else None
             item["count"] = len(doc) if doc is not None else images.page_count(path, kind, remaining - total)
             item["locked"] = doc is not None and bool((doc.metadata or {}).get("encryption"))
+            if doc is not None:
+                item["has_bookmarks"] = has_bookmarks(doc)
             total += item["count"]
             require(
                 total <= remaining,
@@ -113,6 +116,7 @@ def probe(paths, opts, work, progress):
                     )
                     if not item["locked"]:
                         item["count"] = len(pdf_file)
+                        item["has_bookmarks"] = has_bookmarks(pdf_file)
                         if cover and 0 < len(pdf_file) <= MAX_PAGES:
                             save_cover(work, path, k, pdf_file)
             if not mode and k in ("png", "jpg", "gif", "webp", "bmp", "tiff", "avif", "ico"):

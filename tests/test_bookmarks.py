@@ -6,7 +6,9 @@ import pymupdf as fitz
 import pytest
 from PIL import Image
 
+from forma.core import PDFOUT
 from forma.jobs import run
+from test_ui import app as app, saved_files, win as win
 
 
 def pdf_file(root, name, count, toc, password=""):
@@ -104,3 +106,71 @@ def test_only_local_page_destinations_are_rebuilt(tmp_path):
     with fitz.open(none) as result:
         assert result.get_toc() == []
     assert "没有指向导出页面的书签" in note
+
+
+def test_conversion_shows_bookmarks_only_for_relevant_formats_and_sources(win, app, tmp_path):
+    marked = pdf_file(tmp_path, "Marked", 2, [[1, "封面", 1], [1, "清单", 2]])
+    plain = pdf_file(tmp_path, "Plain", 1, [])
+    home = win.home
+    home.open([str(marked), str(plain)])
+    home.folder.setText(str(tmp_path))
+    home.target.setCurrentIndex(home.outputs.index("merge"))
+    assert not home.bookmarks.isHidden() and not home.bookmarks.isChecked()
+    home.bookmarks.click()
+    assert "书签" in home.review.text()
+    (output,) = saved_files(win, app, home.start)
+    with fitz.open(output) as doc:
+        assert doc.get_toc() == [[1, "封面", 1], [1, "清单", 2]] and len(doc) == 3
+    home.table.selectRow(1)
+    home.target.setCurrentIndex(home.outputs.index("pdf"))
+    assert home.bookmarks.isHidden() and not home.options_for_save()["bookmarks"]
+    home.table.selectRow(0)
+    home.target.setCurrentIndex(home.outputs.index("png"))
+    assert home.bookmarks.isHidden() and not home.options_for_save()["bookmarks"]
+    home.clear()
+    home.open([str(marked)])
+    assert not home.bookmarks.isChecked()
+
+
+def test_workspace_bookmarks_follow_only_the_included_sources_and_reset(win, app, tmp_path):
+    marked = pdf_file(tmp_path, "Parts", 3, [[1, "封面", 1], [2, "正文", 2], [1, "附件", 3]])
+    photo = tmp_path / "image.png"
+    Image.new("RGB", (120, 80), "teal").save(photo)
+    win.dispatch([str(marked), str(photo)], "pdf")
+    view = win.pdf
+    view.folder.setText(str(tmp_path))
+    assert not view.bookmarks.isHidden() and not view.bookmarks.isChecked()
+    view.bookmarks.click()
+    view.only.click()
+    view.pages.setCurrentRow(3)
+    assert view.bookmarks.isHidden() and "书签" not in view.impact.text()
+    view.choose_rows([1, 2])
+    view.target.setCurrentIndex(PDFOUT.index("png"))
+    assert view.bookmarks.isHidden()
+    view.target.setCurrentIndex(PDFOUT.index("split"))
+    assert not view.bookmarks.isHidden() and "书签" in view.impact.text()
+    parts = saved_files(win, app, view.save_btn)
+    assert len(parts) == 2
+    for file, title in zip(parts, ["正文", "附件"], strict=True):
+        with fitz.open(file) as doc:
+            assert doc.get_toc() == [[1, title, 1]]
+    win.dispatch([str(marked)], "pdf", replace=True)
+    assert not view.bookmarks.isChecked()
+
+
+def test_locked_bookmarks_are_read_only_after_authentication(win, app, tmp_path):
+    source = pdf_file(tmp_path, "Protected", 1, [[1, "受保护的目录", 1]], "test-open")
+    home = win.home
+    home.open([str(source)])
+    assert home.items[0]["locked"] and "has_bookmarks" not in home.items[0]
+    home.target.setCurrentIndex(home.outputs.index("pdf"))
+    assert not home.bookmarks.isHidden()
+    home.password.setText("test-open")
+    home.bookmarks.click()
+    home.folder.setText(str(tmp_path))
+    (output,) = saved_files(win, app, home.start)
+    with fitz.open(output) as doc:
+        assert doc.needs_pass and doc.authenticate("test-open")
+        assert doc.get_toc() == [[1, "受保护的目录", 1]]
+    assert "受保护的目录" not in win.settings.value("history", "")
+    assert "test-open" not in win.settings.value("history", "")
