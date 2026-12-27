@@ -1707,7 +1707,7 @@ class Window(QMainWindow):
         if self.dir.text().strip():
             old = self.default()
             self.settings.setValue("folder", self.dir.text())
-            for page in (self.home, self.docs, self.pdf):
+            for page in (self.home, self.docs, self.pdf, self.editor.project_save):
                 if page.folder.text() == old:
                     page.folder.setText(self.dir.text())
             self.message("已更改默认位置，单独指定过的保存位置保持不变。")

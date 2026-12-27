@@ -1,0 +1,96 @@
+"""Save editable layer copies without leaving the canvas."""
+
+import time
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import QLineEdit, QWidget
+
+from .core import output_stem, safe_name
+from .project import validate
+from .widgets import Location, box, btn, focus_input, lbl, row
+
+
+class ProjectOptions(QWidget):
+    def __init__(self, editor):
+        super().__init__()
+        self.editor = editor
+        self.host = editor.host
+        layout = box(self, g=6)
+        self.name = QLineEdit()
+        self.name.setAccessibleName("图层工程文件名")
+        self.name.returnPressed.connect(self.submit)
+        layout.addWidget(self.name)
+        self.folder = Location(self.host)
+        layout.addWidget(row(self.folder, btn("更改", lambda: self.host.browse(self.folder), "link")))
+        self.hint = lbl("", "muted", True)
+        layout.addWidget(self.hint)
+        self.save = btn("", self.submit, "primary")
+        layout.addWidget(self.save)
+        close = QShortcut(QKeySequence("Esc"), self)
+        close.setContext(Qt.WidgetWithChildrenShortcut)
+        close.activated.connect(self.collapse)
+
+    def reset(self, src):
+        self.editor.project_button.setChecked(False)
+        self.name.clear()
+        self.default_name = Path(src).stem
+        self.name.setPlaceholderText(self.default_name + ".forma")
+
+    def refresh(self):
+        layers = self.editor.layers
+        hidden = sum(not layer.visible or not layer.opacity for layer in layers)
+        note = f"包含 {hidden} 个隐藏或全透明图层。" if hidden else ""
+        self.hint.setText(note + "保留图层和调色参数，不含撤销记录和拍摄信息。分享前请检查内容。")
+        self.save.setText(f"保存 {len(layers)} 个图层到工程")
+
+    def reveal(self):
+        if not self.editor.layers:
+            return
+        self.editor.work.select(2)
+        self.editor.project_button.setChecked(True)
+        QTimer.singleShot(0, self.focus_name)
+
+    def focus_name(self):
+        if self.isVisible():
+            focus_input(self.name)
+            self.editor.properties.ensureWidgetVisible(self, 0, 6)
+
+    def collapse(self):
+        self.editor.project_button.setChecked(False)
+        self.editor.project_button.setFocus()
+
+    def submit(self):
+        ed = self.editor
+        if not ed.layers:
+            return
+        name = output_stem(self.name.text(), "forma") or self.default_name
+        w, h = ed.layers[0].im.size
+        info = dict(
+            version=1, width=w, height=h, active=ed.index, tones=list(ed.tones),
+            layers=[dict(name=l.name, visible=l.visible, opacity=l.opacity) for l in ed.layers],
+        )
+        try:
+            safe_name(name + ".forma")
+            size = validate(info) * len(ed.layers)
+        except ValueError as error:
+            self.host.message(str(error))
+            return
+        state = ed.state()
+        path = Path(self.host.temp.name) / f"{time.time_ns()}.rgba"
+        job = self.host.job(
+            [dict(path=path, mtime=0, bytes=size)], "forma", dict(project=info), name, self.folder.text()
+        )
+        # Layer edits are copy-on-write. Only the task thread serialises these pixels.
+        job["_planes"] = tuple(layer.im for layer in ed.layers)
+
+        def saved():
+            if ed.state() == state:
+                ed.saved = state
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass  # The window also owns and cleans the private directory on close.
+
+        self.host.enqueue([job], saved=saved)

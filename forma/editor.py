@@ -1,6 +1,6 @@
 """Non-destructive layer settings with copy-on-write pixel history."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from io import BytesIO
 from pathlib import Path
 
@@ -38,6 +38,7 @@ from .core import is_project
 from .images import edit
 from .motion import Check, Counter, transition
 from .project import CANVAS_LIMIT, canvas_fits
+from .projectoptions import ProjectOptions
 from .widgets import (
     Panes,
     box,
@@ -60,6 +61,8 @@ class Layer:
     name: str
     visible: bool = True
     opacity: int = 100
+    # Retain revision identity in save callbacks without retaining old pixel buffers.
+    revision: object = field(default_factory=object, init=False, repr=False, compare=False)
 
 
 def flatten(layers, limit=0):
@@ -393,6 +396,9 @@ class Editor(QWidget):
         tone.addWidget(self.tone_actions)
         fold(props, "调色和滤镜", controls)
         self.layers_button = fold(props, "图层", layers)
+        self.project_save = ProjectOptions(self)
+        self.project_button = fold(props, "保存图层工程", self.project_save)
+        self.project_button.setToolTip("Ctrl + Shift + S  保存为 .forma，稍后继续编辑")
         self.pick_bg = btn("去纯色背景…", lambda: self.set_tool("pick"))
         props.addWidget(self.pick_bg)
         self.meta_btn = btn("查看拍摄信息", self.exif, "link")
@@ -406,7 +412,12 @@ class Editor(QWidget):
         self.work.hide()
         self.export.hide()
         self.set_tool("brush")
-        for key, fn in [("Ctrl+Z", self.go_back), ("Ctrl+Y", self.go_forward), ("Ctrl+S", self.save)]:
+        for key, fn in [
+            ("Ctrl+Z", self.go_back),
+            ("Ctrl+Y", self.go_forward),
+            ("Ctrl+S", self.save),
+            ("Ctrl+Shift+S", self.project_save.reveal),
+        ]:
             sh = QShortcut(QKeySequence(key), self)
             sh.setContext(Qt.WidgetWithChildrenShortcut)
             sh.activated.connect(fn)
@@ -417,7 +428,7 @@ class Editor(QWidget):
 
     def state(self):
         return (
-            tuple(id(l) for l in self.layers),
+            tuple(layer.revision for layer in self.layers),
             self.filter.currentIndex(),
             tuple(s.value() for s in self.sliders),
         )
@@ -460,6 +471,7 @@ class Editor(QWidget):
         self.meta_btn.setVisible(bool(self.meta))
         self.openbtn.show()
         self.layers_button.setChecked(bool(project))
+        self.project_save.reset(self.source)
         self.undo.clear()
         self.redo.clear()
         self.set_tool("brush")
@@ -572,6 +584,7 @@ class Editor(QWidget):
         visible = any(layer.visible and layer.opacity for layer in self.layers)
         self.export.setEnabled(visible)
         self.export.setText("保存图片" if visible else "没有可见图层")
+        self.project_save.refresh()
 
     def toggle(self, item):
         if self.busy:
