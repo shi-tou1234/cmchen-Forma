@@ -2,8 +2,9 @@
 
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QComboBox, QPushButton, QScrollArea
+from PySide6.QtWidgets import QComboBox, QPushButton, QScrollArea, QWidget
 
 from .core import size
 from .pdfview import Sheet
@@ -46,19 +47,32 @@ class ImagePreview(ResultPreview):
         self.sheet = Sheet(self.scroll)
         self.sheet.setAccessibleName("图片预览")
         layout.addWidget(self.scroll, 1)
+        self.feedback = QWidget()
+        message = box(self.feedback, g=8)
+        message.addStretch()
+        self.problem = lbl("", "h2")
+        self.problem.setAlignment(Qt.AlignCenter)
+        message.addWidget(self.problem)
         self.status = lbl("", "muted", True)
-        layout.addWidget(self.status)
+        message.addWidget(self.status)
+        self.retry = btn("重新读取", self.reload)
+        self.retry.setToolTip("F5 读取原路径当前的图片")
+        message.addWidget(self.retry, 0, Qt.AlignCenter)
+        message.addStretch()
+        layout.addWidget(self.feedback)
         shrink = btn("−", lambda: self.sheet.scale(0.8))
         shrink.setAccessibleName("缩小图片")
         self.fit = btn("适应", lambda: self.sheet.scale(0))
         grow = btn("＋", lambda: self.sheet.scale(1.25))
         grow.setAccessibleName("放大图片")
         self.folder = btn("打开所在目录", lambda: open_folder(self.path), "link")
-        layout.addWidget(row(shrink, self.fit, grow, None, self.folder))
+        self.zoom = row(shrink, self.fit, grow)
+        layout.addWidget(row(self.zoom, None, self.folder))
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
         for key, button in [("Ctrl+-", shrink), ("Ctrl+0", self.fit), ("Ctrl+=", grow), ("Ctrl++", grow)]:
             QShortcut(QKeySequence(key), self, activated=button.click)
+        QShortcut(QKeySequence("F5"), self.retry, activated=self.retry.click)
         self.resize(min(860, parent.window().width()), min(740, parent.window().height() - 26))
         if series:
             self.change(1)
@@ -72,8 +86,29 @@ class ImagePreview(ResultPreview):
         self.setWindowTitle("结果预览  ·  " + self.files.currentText())
         self.previous.setEnabled(number > 1)
         self.next.setEnabled(number < len(self.series))
+        self.set_feedback(loading=True)
         self.status.setText(f"正在读取第 {number} 张图片…")
         self.schedule()
+
+    def set_feedback(self, *, loading=False, error=False):
+        self.scroll.setVisible(not error)
+        self.layout().setStretchFactor(self.feedback, int(error))
+        self.problem.setVisible(error)
+        self.retry.setVisible(error)
+        self.zoom.setEnabled(not (error or loading))
+        self.status.setAlignment(Qt.AlignCenter if error else Qt.AlignLeft)
+
+    def load_error(self, message):
+        self.set_feedback(error=True)
+        self.problem.setText(f"第 {self.position.value()} 张暂时无法预览")
+        if "已变更" in message:
+            message = "图片已变更。重新读取将显示原位置的新文件。"
+        super().load_error(message)
+
+    def reload(self):
+        # A replacement must not silently take the place of a viewed result.
+        self.mtimes.pop(self.path, None)
+        self.change(self.position.value())
 
     def preview_options(self):
         return dict(image_only=True)
@@ -81,6 +116,7 @@ class ImagePreview(ResultPreview):
     def display(self, data):
         info = data["items"][0]
         width, height = info["dims"]
+        self.set_feedback()
         pm = self.show_image(data)
         text = f"{info['kind'].upper()}  ·  {width} × {height} 像素  ·  {size(info['bytes'])}"
         if info.get("animated"):

@@ -69,6 +69,13 @@ def test_history_previews_numbered_pngs_in_order_and_skips_a_moved_file(win, app
         assert not dialog.sheet.isVisible()
         wait_for(app, lambda: "已移动或不存在" in dialog.status.text())
         assert dialog.previous.isEnabled() and dialog.next.isEnabled()
+        assert dialog.retry.isVisible() and not dialog.fit.isEnabled()
+        assert not dialog.scroll.isVisible() and dialog.folder.isEnabled()
+        (tmp_path / "移走.png").rename(paths[1])
+        dialog.retry.click()
+        wait_for(app, dialog.sheet.isVisible)
+        assert dialog.sheet.page.toImage().pixelColor(10, 10).name() == "#008000"
+        assert dialog.position.value() == 2 and dialog.fit.isEnabled() and not dialog.retry.isVisible()
         QTest.keyClick(dialog, Qt.Key_PageDown)
         wait_for(app, dialog.sheet.isVisible)
         assert dialog.sheet.page.toImage().pixelColor(10, 10).name() == "#0000ff"
@@ -133,6 +140,11 @@ def test_preview_tracks_the_latest_picture_and_rejects_a_changed_result(win, app
         dialog.files.setCurrentIndex(0)
         wait_for(app, lambda: "已变更" in dialog.status.text())
         assert not dialog.sheet.isVisible()
+        assert "重新读取" in dialog.status.text()
+        assert dialog.retry.isVisible() and not dialog.fit.isEnabled()
+        QTest.keyClick(dialog, Qt.Key_F5)
+        wait_for(app, dialog.sheet.isVisible)
+        assert dialog.sheet.page.toImage().pixelColor(10, 10).name() == "#ffd700"
         dialog.next.click()
         wait_for(app, lambda: dialog.worker is not None)
         dialog.reject()
