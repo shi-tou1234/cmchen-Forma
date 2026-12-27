@@ -96,6 +96,38 @@ def check_tiff(root):
     print("Group 4 TIFF thumbnails, PNG pages and PDF OK", flush=True)
 
 
+def check_slide_text(root):
+    deck = Presentation()
+    for i in range(1, 4):
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        if i == 2:
+            slide._element.set("show", "0")
+        nested = slide.shapes.add_group_shape().shapes.add_group_shape()
+        nested.shapes.add_textbox(0, 0, 4_000_000, 500_000).text = f"组合内文字{i}"
+        slide.notes_slide.notes_text_frame.text = f"演讲者提示{i}"
+    table = slide.shapes.add_table(2, 2, 0, 0, 5_000_000, 1_000_000).table
+    table.cell(0, 0).text = "编号"
+    table.cell(0, 1).text = "分组"
+    table.cell(1, 0).text = "0007"
+    table.cell(1, 1).text = "A|B"
+    source = root / "课堂讲义.pptx"
+    deck.save(source)
+    original = source.read_bytes()
+    job = dict(paths=[source], name="提取结果", folder=str(root))
+    plain = Path(run(dict(job, target="txt"))["paths"][0]).read_text(encoding="utf-8")
+    assert "组合内文字1" in plain and "0007\tA|B" in plain
+    assert "组合内文字2" not in plain and "演讲者提示" not in plain
+    opts = dict(speaker_notes=True)
+    md = Path(run(dict(job, target="md", options=opts))["paths"][0]).read_text(encoding="utf-8")
+    assert "演讲者提示1" in md and "演讲者提示2" not in md and r"| 0007 | A\|B |" in md
+    sample = dict(opts, view="slide", number=2, format="md")
+    page = run(dict(job, target="probe", options=sample))["items"][0]["sample"]
+    assert page["pages"] == [1, 3] and page["number"] == 3 and md.endswith(page["text"])
+    assert "演讲者提示3" in page["text"] and "组合内文字1" not in page["text"]
+    assert source.read_bytes() == original
+    print("PPTX groups, hidden pages, notes, Markdown table and slide preview OK", flush=True)
+
+
 def check_sheets(root):
     source = root / "年度登记.xlsx"
     book = Workbook()
@@ -143,6 +175,7 @@ def check(exe, root):
             im.load()
     check_tiff(root)
     check_sheets(root)
+    check_slide_text(root)
     if (exe.parent / "HEIF/HEIF.exe").exists():
         heic = convert(src, "heic")
         assert Image.open(heic).size == (256, 180)
