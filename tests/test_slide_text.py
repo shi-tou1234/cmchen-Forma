@@ -374,6 +374,8 @@ def test_inline_slide_preview_follows_notes_and_original_page_numbers(win, app, 
     if app.platformName() == "offscreen":
         assert win.isActiveWindow() and preview.text.hasFocus()
     QTest.keyClick(preview.text, Qt.Key_PageDown, Qt.ControlModifier)
+    # Qt's virtual keyboard can keep Ctrl active for the next table selection.
+    QTest.keyRelease(preview.text, Qt.Key_Control)
     assert not preview.text.toPlainText()
     wait_for(app, lambda: "正文内容3" in preview.text.toPlainText())
     assert preview.previous.isEnabled() and not preview.next.isEnabled()
