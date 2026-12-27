@@ -34,8 +34,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .core import is_project
 from .images import edit
 from .motion import Check, Counter, transition
+from .project import CANVAS_LIMIT, canvas_fits
 from .widgets import (
     Panes,
     box,
@@ -228,6 +230,7 @@ class Editor(QWidget):
         super().__init__()
         self.host = host
         self.layers = []
+        self.original = None
         self.saved = None
         self.tones = (0,) * 9
         self.adjusting = False
@@ -434,18 +437,31 @@ class Editor(QWidget):
         self.source = paths[0]
         self.cut_btn.setEnabled(False)
         self.tolerance.setValue(25)
-        self.original = Image.open(BytesIO(r["previews"]["image"])).convert("RGBA")
-        self.animated = r["items"][0].get("animated", False)
-        self.first_frame = "第一页" if r["items"][0]["kind"] == "tiff" else "第一帧"
-        self.meta = r["items"][0]["meta"]
+        item = r["items"][0]
+        project = item.get("project")
+        self.compare.setDown(False)
+        self.compare.setText("按住看初稿" if project else "按住看原图")
+        self.compare.setToolTip("与打开工程时的画面对比" if project else "与原图对比")
+        if project:
+            self.layers = [
+                Layer(im, **settings) for im, settings in zip(r["layers"], project["layers"], strict=True)
+            ]
+            self.index = project["active"]
+            self.original = None  # The saved composite becomes the comparison image on first render.
+            self.restore_tones(tuple(project["tones"]))
+        else:
+            self.original = Image.open(BytesIO(r["previews"]["image"])).convert("RGBA")
+            self.layers = [Layer(self.original, "原图")]
+            self.index = 0
+            self.restore_tones((0,) * 9)
+        self.animated = item.get("animated", False)
+        self.first_frame = "第一页" if item["kind"] == "tiff" else "第一帧"
+        self.meta = item.get("meta", {})
         self.meta_btn.setVisible(bool(self.meta))
         self.openbtn.show()
-        self.layers_button.setChecked(False)
-        self.layers = [Layer(self.original, "原图")]
-        self.index = 0
+        self.layers_button.setChecked(bool(project))
         self.undo.clear()
         self.redo.clear()
-        self.restore_tones((0,) * 9)
         self.set_tool("brush")
         self.saved = self.state()
         self.empty.hide()
@@ -457,9 +473,8 @@ class Editor(QWidget):
             self.overlay(paths[1:])
 
     def check(self, dims, n):
-        w, h = dims
-        if w * h > 24_000_000 or w * h * n > 80_000_000 or n > 40 or max(w, h) > 30000:
-            warn(self, "编辑画布上限 2400 万像素、40 层，所有图层合计最多 8000 万像素")
+        if not canvas_fits(dims, n):
+            warn(self, CANVAS_LIMIT)
             return False
         return True
 
@@ -581,7 +596,9 @@ class Editor(QWidget):
             )
 
     def overlay(self, paths=None):
-        paths = paths or self.host.files("image")
+        paths = paths or self.host.files("overlay")
+        if any(map(is_project, paths)):
+            return self.host.message("请单独打开图层工程。要叠加合成图，可先保存为 PNG。")
         for path in paths:
             d = probe(self, [path], "image")
             if not d:
@@ -928,6 +945,8 @@ class Editor(QWidget):
         else:
             self.preview_base = None
             image = self.composite()
+        if self.original is None:
+            self.original = image
         self.view.display(image, self.layers[0].im.size)
 
     def save(self):

@@ -49,6 +49,7 @@ from .core import (
     TESS,
     choices,
     destination,
+    is_project,
     label,
     local,
     office,
@@ -1190,6 +1191,8 @@ class Tasks(QWidget):
         self.undo_btn.setVisible(bool(self.undo_rows))
         count = sum(len(r["paths"]) for r in good)
         self.zipbtn.setText(f"打包 {count} 项" if self.width() < 500 else f"打包 {count} 个文件为 ZIP")
+        project = count == 1 and is_project(good[0]["paths"][0])
+        self.previewbtn.setText("继续编辑" if project else "预览")
         self.previewbtn.setEnabled(len(good) == 1 and not good[0]["paths"][0].lower().endswith(".zip"))
         self.folderbtn.setEnabled(len(good) == 1)
         self.zipbtn.setEnabled(bool(good))
@@ -1351,6 +1354,8 @@ class Tasks(QWidget):
             path = next(p for p in paths if Path(p).name == name)
         if not Path(path).exists():
             return warn(self, "文件已移动或不存在")
+        if is_project(path):
+            return self.host.import_paths([path], "image")
         preview(self, path, r.get("job", {}).get("options", {}).get("newpw", ""), series=series)
 
     def folder(self):
@@ -1936,7 +1941,8 @@ class Window(QMainWindow):
         docs = "*.doc *.docx *.odt *.rtf *.txt *.md *.markdown *.htm *.html"
         office_docs = f"办公文档 ({docs} *.xls *.xlsx *.ods *.csv *.ppt *.pptx *.odp)"
         filters = {
-            "image": photos,
+            "image": f"图片和图层工程 ({image_types} *.forma)",
+            "overlay": photos,
             "compress": photos,
             "pdf": f"PDF 和图片 (*.pdf {image_types})",
             "merge": f"PDF 和图片 (*.pdf {image_types})",
@@ -1967,16 +1973,25 @@ class Window(QMainWindow):
         if paths:
             self.import_paths(paths, mode, replace)
 
-    def import_paths(self, paths, mode, replace=False, pw=""):
+    def import_page(self, paths, mode):
+        if any(map(is_project, paths)):
+            if len(paths) != 1:
+                self.message("请单独打开一份图层工程。")
+                return None
+            mode = "image"
         self.goto(["convert", "image", "pdf", "doc"].index(mode))
-        self.read_files(self.stack.currentWidget(), paths, replace=replace, pw=pw)
+        return self.stack.currentWidget()
+
+    def import_paths(self, paths, mode, replace=False, pw=""):
+        if page := self.import_page(paths, mode):
+            self.read_files(page, paths, replace=replace, pw=pw)
 
     def dispatch(self, paths, mode, replace=False):
-        self.goto(["convert", "image", "pdf", "doc"].index(mode))
-        if mode == "pdf":
+        page = self.import_page(paths, mode)
+        if page is self.pdf:
             self.pdf.open(paths, replace)
-        else:
-            self.stack.currentWidget().open(paths)
+        elif page is not None:
+            page.open(paths)
 
     def mark(self, active):
         page = self.stack.currentWidget()
