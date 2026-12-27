@@ -253,3 +253,25 @@ def test_pdf_zoom_shortcuts_match_image_results_and_stop_while_loading(win, app,
         assert dialog.fit.isEnabled()
 
     inspect_preview(win, src, inspect)
+
+
+def test_wide_preview_can_shrink_to_one_column_in_one_resize(win, app, tmp_path):
+    src = manual(tmp_path, ["First", "Second"])
+
+    def inspect(dialog):
+        dialog.text_btn.click()
+        wait_for(app, lambda: dialog.transcript.toPlainText() == "First")
+        for width in (860, 360, 720, 360):
+            dialog.resize(width, 574)
+            app.processEvents()
+            assert dialog.width() == width
+            bookmarks, search = dialog.bookmark_bar.geometry(), dialog.search_bar.geometry()
+            assert dialog.bookmarks.width() > 120 and dialog.query.width() > 100
+            if width < 660:
+                assert bookmarks.bottom() < search.top()
+                assert dialog.splitter.orientation() == Qt.Vertical
+            else:
+                assert bookmarks.right() < search.left()
+                assert dialog.splitter.orientation() == Qt.Horizontal
+
+    inspect_preview(win, src, inspect)

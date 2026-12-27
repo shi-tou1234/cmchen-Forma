@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QLineEdit,
     QPlainTextEdit,
+    QSizePolicy,
     QSplitter,
     QTextEdit,
     QWidget,
@@ -53,6 +54,8 @@ class PDFPreview(ResultPreview):
         self.bookmark_label = lbl("书签", "muted")
         self.bookmark_label.setBuddy(self.bookmarks)
         self.bookmark_bar = row(self.bookmark_label, self.bookmarks)
+        # Let resizeEvent stack the rows before the wide layout clamps the width.
+        self.bookmark_bar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.bookmark_bar.layout().setStretch(1, 1)
         self.set_bookmarks([])
         QShortcut(QKeySequence("Ctrl+B"), self.bookmarks, activated=self.bookmarks.setFocus)
