@@ -9,12 +9,12 @@ from itertools import chain, islice, repeat
 
 from defusedxml import ElementTree as ET
 
-from .core import MAX_PACK_FILES, binary_kind, check_csv_text, decode_text, require
+from .core import MAX_PACK_FILES, binary_kind, check_csv_text, decode_text, detect, require
 
 MAX_CELLS = 5_000_000
 MAX_ROWS = 1_048_576
 MAX_COLUMNS = 16_384
-DELIMITERS = (",", ";", "\t")
+SEPARATORS = {",": "逗号", ";": "分号", "\t": "制表符"}
 CSV_SAMPLE_BYTES = 1024**2
 
 
@@ -179,13 +179,13 @@ def guess_delimiter(text):
         matches = max(counts.values())
         return matches / len(widths), counts[widths[0]] == matches, matches
 
-    return max(DELIMITERS, key=score)
+    return max(SEPARATORS, key=score)
 
 
 def csv_delimiter(text, delimiter):
     if delimiter is None:
         return guess_delimiter(text)
-    require(delimiter in DELIMITERS, "请选择逗号、分号或制表符作为分隔符。")
+    require(isinstance(delimiter, str) and delimiter in SEPARATORS, "请选择逗号、分号或制表符作为分隔符。")
     return delimiter
 
 
@@ -222,7 +222,8 @@ def prepare_csv(text, dest, delimiter, *, literal=False):
 
 def read_csv_result(path, delimiter=None):
     """Check only the prefix of an exported file. Never open markup as a document."""
-    require(path.suffix.lower() == ".csv" and not binary_kind(path), "此文件已不是 CSV，请检查所在目录。")
+    valid = not binary_kind(path) if path.suffix.lower() == ".csv" else detect(path) == "csv"
+    require(valid, "此文件已不是 CSV，请检查所在目录。")
     with path.open("rb") as stream:
         data = stream.read(CSV_SAMPLE_BYTES + 1)
     partial = len(data) > CSV_SAMPLE_BYTES

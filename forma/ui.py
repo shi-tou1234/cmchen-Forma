@@ -58,6 +58,7 @@ from .core import (
     safe_name,
     size,
 )
+from .csvoptions import CSVOptions
 from .editor import Editor
 from .motion import TAP, TRAVEL, Check, Counter, Indicator, Progress, Tween, color, transition
 from .pdfoptions import SplitOptions, searchable_option
@@ -430,6 +431,10 @@ class Convert(QWidget):
         self.sheets.changed.connect(self.review_options)
         self.sheets.changed.connect(self.update_sample)
         props.addWidget(self.sheets)
+        self.csv_input = CSVOptions()
+        self.csv_input.changed.connect(self.review_options)
+        self.csv_input.changed.connect(self.update_sample)
+        props.addWidget(self.csv_input)
         self.direction = combo(["上下拼接", "左右拼接"])
         props.addWidget(self.direction)
         self.duration = spin(300, 60000, " 毫秒", 20)
@@ -716,6 +721,7 @@ class Convert(QWidget):
             self.sample_btn.setChecked(False)
             self.sample_btn.hide()
             self.sheets.set_items([])
+            self.csv_input.set_scope([], None)
             self.target.clear()
             self.menu_signature = None
             return
@@ -804,10 +810,13 @@ class Convert(QWidget):
         self.split.setVisible(t == "split")
         self.ocr.setVisible(pdf and t in ("txt", "md", "docx"))
         sheet_data = t == "csv" and kinds == {"xlsx"}
-        self.sample_btn.setVisible(sheet_data and total == 1)
+        self.csv_input.set_scope(active, t)
+        self.sample_btn.setVisible(total == 1 and (sheet_data or bool(self.csv_input.scope)))
         if self.sample_btn.isHidden():
             self.sample_btn.setChecked(False)
         self.sheets.set_items(active if sheet_data else [])
+        if not self.sample_btn.isHidden() and not self.sample_btn.isChecked():
+            self.update_sample()
         self.frame.setVisible(t == "animate")
         self.direction.setVisible(t == "join")
         self.dims.setVisible(imgs)
@@ -906,6 +915,8 @@ class Convert(QWidget):
         hints = []
         if not self.sheets.isHidden():
             hints.append(self.sheets.review())
+        if self.csv_input.scope:
+            hints.append(self.csv_input.review())
         if not self.searchable.isHidden() and self.searchable.isChecked():
             hints.append("识别中英文，跳过已有文字的页")
         if not self.limit.isHidden() and self.kb.value():
@@ -972,15 +983,17 @@ class Convert(QWidget):
             table.scrollToItem(table.item(dest, 0))
 
     def update_sample(self, *_):
-        show = self.sample_btn.isChecked()
-        self.sample_btn.setText("收起数据" if show else "查看数据")
+        show = self.sample_btn.isChecked() and len(self.items) == 1
+        csv = bool(self.csv_input.scope)
+        self.sample_btn.setText(("收起" if show else "查看") + ("分列" if csv else "数据"))
         self.cover.setVisible(not show)
         self.file_desc.setVisible(not show)
         margin = 12 if show else 19
         self.card.layout().setContentsMargins(margin, margin, margin, margin)
         if show:
-            self.sample.select(self.items[0], self.sheets.picker.currentData() or 1)
-        else:
+            choice = self.csv_input.separator.currentData() if csv else self.sheets.picker.currentData() or 1
+            self.sample.select(self.items[0], choice)
+        elif self.sample.source:
             self.sample.reset()
 
     def inspect(self, index=None):
@@ -1045,6 +1058,8 @@ class Convert(QWidget):
             if not name:
                 name = Path(group[0]["path"]).stem + ("-合成" if len(group) > 1 else "")
             params = opts.copy()
+            if group[0]["kind"] == "csv":
+                params.update(self.csv_input.options())
             if group[0]["kind"] in COM_APPS["ms"] and t in ("pdf", "png", "jpg"):
                 params["engine"] = self.host.engine
             if not any(x.get("locked") for x in group):

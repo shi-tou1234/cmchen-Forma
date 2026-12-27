@@ -6,6 +6,7 @@ from string import ascii_uppercase
 from PySide6.QtCore import QSignalBlocker, QTimer
 from PySide6.QtWidgets import QAbstractItemView, QComboBox, QTableWidget, QTableWidgetItem, QWidget
 
+from .sheets import SEPARATORS
 from .widgets import Elided, Worker, box, lbl, row
 
 
@@ -131,6 +132,8 @@ class SheetPreview(SampleGrid):
 
     def select(self, item, choice):
         self.source = (item["path"], item["mtime"])
+        self.csv_input = item["kind"] == "csv"
+        self.table.setAccessibleName("CSV 分列预览，只读" if self.csv_input else "工作表数据预览，只读")
         names = item.get("worksheets", []) if choice == "all" else []
         with QSignalBlocker(self.tabs):
             self.tabs.clear()
@@ -140,17 +143,21 @@ class SheetPreview(SampleGrid):
         self.show()
         self.request(1 if choice == "all" else choice)
 
-    def request(self, number):
+    def request(self, choice):
         self.clear_data()
-        self.number = number
-        self.status.setText("正在读取工作表…")
+        if self.csv_input:
+            self.options = dict(view="preview", csv_only=True, delimiter=choice)
+            self.status.setText("正在读取 CSV…")
+        else:
+            self.options = dict(view="sheet", sheet=choice)
+            self.status.setText("正在读取工作表…")
         self.delay.start(120)
 
     def load(self):
         if self.worker or not self.source:
             return
         path, mtime = self.source
-        job = dict(target="probe", paths=[path], mtimes=[mtime], options=dict(view="sheet", sheet=self.number))
+        job = dict(target="probe", paths=[path], mtimes=[mtime], options=self.options)
         self.worker = Worker(job, 60)
         self.worker.finished.connect(self.loaded)
         self.worker.start()
@@ -166,8 +173,26 @@ class SheetPreview(SampleGrid):
         if worker.error:
             self.status.setText(worker.error[:160])
             return
-        data = worker.result["items"][0]["sample"]
+        info = worker.result["items"][0]
+        if self.csv_input:
+            self.show_csv(info)
+            return
+        data = info["sample"]
         if self.nav.isHidden():
             self.caption.setText(f"{data['number']} / {data['count']}  ·  {data['title']}")
             self.caption.show()
         self.show_sample(data, note="只读预览，公式取缓存值。", empty="这张工作表是空白表。")
+
+    def show_csv(self, item):
+        label = SEPARATORS[item["delimiter"]]
+        prefix = "自动识别为" if self.options["delimiter"] is None else "分隔符 · "
+        self.caption.setText(prefix + label)
+        self.caption.show()
+        if "sample_error" in item:
+            self.status.setText(item["sample_error"])
+            return
+        data = item["sample"]
+        note = "分列预览，显示 CSV 原文。"
+        if data.get("partial"):
+            note += "仅显示前 1 MiB 内的完整记录。"
+        self.show_sample(data, note=note, empty="这份 CSV 是空白表。")

@@ -6,10 +6,13 @@ from pathlib import Path
 
 import pytest
 from openpyxl import Workbook, load_workbook
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 
 from forma import core, office
 from forma.engine import execute
 from forma.jobs import run
+from test_ui import app as app, saved_files, wait_for, win as win
 
 
 def csv_file(root, rows, delimiter=";", encoding="utf-8-sig", name="数据"):
@@ -148,3 +151,86 @@ def test_oversize_rows_are_rejected_before_starting_the_excel_writer(tmp_path, o
     with pytest.raises(ValueError, match="上限"):
         execute(job(src), tmp_path)
     assert not list(tmp_path.glob("*.xlsx")) and src.read_bytes() == original
+
+
+def select_xlsx(view, *paths):
+    view.open(list(map(str, paths)))
+    view.target.setCurrentIndex(view.outputs.index("xlsx"))
+    view.folder.setText(str(paths[0].parent))
+
+
+def test_input_grid_and_export_follow_the_selected_separator(win, app, tmp_path, offline):
+    win.set_motion(True)
+    win.resize(360, 600)
+    win.dark.setCurrentIndex(1)
+    win.goto(3)
+    view = win.docs
+    rows = [["编号", "数值"], ["0009", "1,23"], ["0021", "4,56"]]
+    src = csv_file(tmp_path, rows)
+    select_xlsx(view, src)
+    panel = view.csv_input
+    assert panel.auto.isHidden() and not panel.options()
+    view.work.select(0)
+    assert view.sample_btn.isVisible() and "分列" in view.sample_btn.text()
+    view.sample_btn.click()
+    grid = view.sample.table
+    wait_for(app, lambda: grid.rowCount() == 3)
+    assert "分号" in view.sample.caption.text() and grid.item(1, 0).text() == "0009"
+    assert grid.item(1, 1).text() == "1,23" and grid.viewport().height() >= 3 * grid.rowHeight(0)
+    view.work.select(1)
+    assert panel.isVisible() and "文本" in panel.hint.text()
+    panel.separator.setFocus()
+    QTest.keyClick(panel.separator, Qt.Key_Down)
+    assert panel.options() == {"csv_delimiter": ","}
+    assert not grid.rowCount() and not view.sample.value.text()
+    wait_for(app, lambda: grid.rowCount() == 3)
+    assert "逗号" in view.sample.caption.text() and grid.item(1, 0).text() == "0009;1"
+    assert win.width() == 360 and panel.separator.accessibleName()
+    panel.separator.setCurrentIndex(panel.separator.findData(";"))
+    wait_for(app, lambda: grid.rowCount() == 3)
+    assert "分号" in view.review.text()
+    (out,) = saved_files(win, app, view.start)
+    assert values(out) == rows and "1,23" not in win.settings.value("history", "")
+    view.clear()
+    assert not panel.options() and not grid.rowCount() and view.sample.isHidden()
+
+
+def test_calc_inference_and_manual_separator_reset_when_scope_changes(win, tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "office", lambda: "present")
+    first = csv_file(tmp_path, [["001", "2027-01-02"]], name="甲")
+    second = csv_file(tmp_path, [["010", "1.02"]], name="乙")
+    view = win.home
+    select_xlsx(view, first, second)
+    panel = view.csv_input
+    assert not view.sample_btn.isVisible() and not panel.options() and panel.auto.isVisible()
+    panel.separator.setCurrentIndex(panel.separator.findData(";"))
+    panel.auto.click()
+    assert "前导零" in panel.hint.text() and "Calc" in view.review.text()
+    jobs = []
+    monkeypatch.setattr(win, "enqueue", jobs.extend)
+    view.submit()
+    assert len(jobs) == 2
+    for entry in jobs:
+        assert entry["options"]["csv_auto_types"] and entry["options"]["csv_delimiter"] == ";"
+    view.table.selectRow(0)
+    assert not panel.options() and not panel.auto.isChecked()
+    panel.auto.click()
+    view.target.setCurrentIndex(view.outputs.index("ods"))
+    assert panel.auto.isHidden() and not panel.options()
+    view.target.setCurrentIndex(view.outputs.index("xlsx"))
+    assert not panel.options()
+
+
+def test_input_preview_drops_stale_csv_data_and_selection(win, app, tmp_path, offline):
+    src = csv_file(tmp_path, [["001", "第一条"], ["002", "第二条"]])
+    view = win.home
+    select_xlsx(view, src)
+    view.sample_btn.click()
+    wait_for(app, lambda: view.sample.table.rowCount() == 2)
+    src.write_bytes(b"009,replaced\n")
+    view.csv_input.separator.setCurrentIndex(1)
+    assert view.sample.table.rowCount() == 0
+    wait_for(app, lambda: "已变更" in view.sample.status.text())
+    assert not view.sample.value.text() and not view.sample.caption.text()
+    view.clear()
+    assert view.sample.source is None and not view.csv_input.options()

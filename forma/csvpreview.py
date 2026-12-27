@@ -8,9 +8,8 @@ from PySide6.QtWidgets import QComboBox, QPlainTextEdit, QWidget
 
 from .resultpreview import PreviewDialog
 from .sheetpreview import SampleGrid
+from .sheets import SEPARATORS
 from .widgets import Elided, box, btn, combo, lbl, open_folder, row, spin
-
-SEPARATORS = {",": "逗号", ";": "分号", "\t": "制表符"}
 
 
 class CSVPreview(PreviewDialog):
