@@ -329,18 +329,9 @@ def convert(p, k, target, o, out, progress, work):
     if (k, target) in (("csv", "xlsx"), ("xlsx", "csv")) and not office():
         return sheet_data(src, k, out)
     if k == "pptx" and target == "txt":
-        from pptx import Presentation
+        from .slides import extract_text
 
-        with out("txt").open("w", encoding="utf-8") as text:
-            for i, slide in enumerate(Presentation(src).slides, 1):
-                print(f"第 {i} 页", file=text)
-                for shape in slide.shapes:
-                    if shape.has_text_frame:
-                        print(shape.text, file=text)
-                    elif shape.has_table:
-                        for row in shape.table.rows:
-                            print("\t".join(c.text for c in row.cells), file=text)
-        return "已提取各页文本框和表格，不含图片、组合形状及备注"
+        return extract_text(src, out("txt"), progress)
     if k in SLIDE and target in ("png", "jpg"):
         slides = render_pdf(src, work, o.get("engine", "auto"))
         return pdf.convert([slides], ["pdf"], target, o, out, progress)
