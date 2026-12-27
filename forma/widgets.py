@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .errors import error_text
 from .jobs import run
 from .motion import Button, Card, Tween, transition
 
@@ -492,7 +493,7 @@ class Worker(QThread):
         try:
             self.result = run(self.job, self.progress.emit, self.stop, self.timeout)
         except Exception as e:
-            self.error = str(e) or type(e).__name__
+            self.error = error_text(e)
 
 
 class PreviewReader:

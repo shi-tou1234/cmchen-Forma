@@ -62,6 +62,7 @@ from .core import (
 )
 from .csvoptions import CSVOptions
 from .editor import Editor
+from .errors import OUTPUT_FOLDER, FormaError, error_text
 from .slideoptions import SlideOptions
 from .slidepreview import SlidePreview
 from .motion import TAP, TRAVEL, Check, Counter, Indicator, Progress, Tween, color, transition
@@ -2112,10 +2113,10 @@ class Window(QMainWindow):
             for j in jobs:
                 safe_name(j["name"])
                 if not Path(j["folder"]).is_absolute():
-                    raise ValueError("请设置完整的输出目录")
+                    raise FormaError(OUTPUT_FOLDER)
                 local(j["folder"])
         except (OSError, ValueError, RuntimeError) as e:
-            self.message("未能添加任务 · " + str(e))
+            self.message("未能添加任务 · " + error_text(e))
             return False
         # Keep editor revisions in memory only. Most jobs are their own key.
         pending = [r["queue_key"] for r in self.tasks.rows if r["state"] in ("等待中", "转换中")]

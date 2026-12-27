@@ -3,9 +3,10 @@
 import pytest
 from PIL import Image
 
-from forma import core, engine
+from forma import core, engine, ui, widgets
 from forma.engine import execute
 from forma.jobs import run
+from test_ui import app as app, wait_for, win as win
 
 
 def test_missing_empty_folder_and_oversize_are_distinct_before_decoding(tmp_path, monkeypatch):
@@ -72,7 +73,48 @@ def test_unexpected_backend_text_is_never_part_of_batch_feedback(tmp_path, monke
 
 
 def test_user_instructions_survive_worker_boundary(tmp_path):
+    path = tmp_path / "空文件"
+    path.touch()
     with pytest.raises(ValueError, match="文件为空"):
-        path = tmp_path / "空文件"
-        path.touch()
         run(dict(target="probe", paths=[path], options={"view": "image"}))
+
+
+def test_unreadable_destination_hides_system_paths_before_a_job_starts(win, tmp_path, monkeypatch):
+    def denied(path):
+        raise PermissionError(13, "access denied", str(path))
+
+    monkeypatch.setattr(ui, "local", denied)
+    job = dict(name="副本", folder=str(tmp_path))
+    assert not win.enqueue([job])
+    assert not win.tasks.rows and "权限" in win.notice_label.text()
+    assert tmp_path.name not in win.notice_label.text() + win.notice_label.toolTip()
+
+
+def test_failed_publish_stays_private_and_can_retry_in_place(win, app, tmp_path, monkeypatch):
+    import errno
+
+    path = tmp_path / "原图.png"
+    Image.new("RGB", (36, 18), "teal").save(path)
+    original = path.read_bytes()
+    source = dict(path=str(path), bytes=len(original), mtime=path.stat().st_mtime_ns)
+    job = win.job([source], "jpg", {}, "成品", str(tmp_path))
+
+    def full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "internal diagnostic", str(path))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(widgets, "run", full)
+        assert win.enqueue([job])
+        wait_for(app, lambda: win.tasks.worker is None)
+    (record,) = win.tasks.rows
+    assert record["state"] == "失败" and "空间不足" in record["note"]
+    for text in (record["note"], win.notice_label.text(), win.tasks.detail.text()):
+        assert "internal" not in text and tmp_path.name not in text
+    win.goto(4)
+    win.tasks.table.selectRow(0)
+    win.tasks.retry()
+    wait_for(app, lambda: win.tasks.worker is None)
+    assert record["state"] == "已完成" and len(win.tasks.rows) == 1
+    with Image.open(record["paths"][0]) as image:
+        assert image.format == "JPEG" and image.size == (36, 18)
+    assert path.read_bytes() == original

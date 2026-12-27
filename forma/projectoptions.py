@@ -8,6 +8,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QLineEdit, QWidget
 
 from .core import output_stem, safe_name
+from .errors import error_text
 from .project import validate
 from .widgets import Location, box, btn, focus_input, lbl, row
 
@@ -86,7 +87,7 @@ class ProjectOptions(QWidget):
             safe_name(name + ".forma")
             size = validate(info) * len(ed.layers)
         except ValueError as error:
-            self.host.message("未能保存工程 · " + str(error))
+            self.host.message("未能保存工程 · " + error_text(error))
             return
         state = ed.state()
         path = Path(self.host.temp.name) / f"{time.time_ns()}.rgba"

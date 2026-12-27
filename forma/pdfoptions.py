@@ -4,6 +4,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QLineEdit, QWidget
 
 from .core import MAX_PAGES, split_ranges
+from .errors import error_text
 from .motion import Check
 from .widgets import box, btn, combo, lbl, row, spin
 
@@ -121,7 +122,7 @@ class SplitOptions(QWidget):
             try:
                 groups = split_ranges(count, after=self.options()["split_after"])
             except ValueError as exc:
-                self.summary.setText(str(exc))
+                self.summary.setText(error_text(exc))
                 return False
             sizes = "、".join(str(end - start) for start, end in groups[:6])
             text = f"{count} 页，共 {len(groups)} 份，各份页数为 {sizes}" + ("…" if len(groups) > 6 else "")

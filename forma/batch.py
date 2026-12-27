@@ -8,6 +8,7 @@ from PySide6.QtGui import QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QDialog, QHeaderView, QLineEdit, QSlider, QTableView, QWidget
 
 from .core import local, reserve_name, safe_name, size
+from .errors import OUTPUT_FOLDER, FormaError, error_text
 from .motion import Check, color
 from .widgets import Elided, box, btn, lbl, probe, row, spin, warn
 
@@ -187,7 +188,7 @@ class RenameDialog(QDialog):
             for item in self.items:
                 src = Path(item["path"])
                 if not src.suffix:
-                    raise ValueError(f"缺少扩展名 · {src.name}")
+                    raise FormaError(f"缺少扩展名 · {src.name}")
                 if self.matched.isChecked() and old and old not in src.stem:
                     continue
                 stem = src.stem.replace(old, new) if old else src.stem
@@ -203,7 +204,7 @@ class RenameDialog(QDialog):
             if collisions:
                 info += f"  ·  {collisions} 项将自动编号"
         except ValueError as exc:
-            info = str(exc)
+            info = error_text(exc)
             lines = []
         self.summary.setText(info)
         self.preview.replace(lines)
@@ -228,10 +229,10 @@ def grouped_copies(page, dialog):
 def rename(page):
     try:
         if not Path(page.folder.text()).is_absolute():
-            raise ValueError("请设置完整的输出目录")
+            raise FormaError(OUTPUT_FOLDER)
         dlg = RenameDialog(page)
     except (OSError, ValueError) as error:
-        return warn(page, error)
+        return warn(page, error_text(error))
     if dlg.exec():
         page.host.enqueue(list(grouped_copies(page, dlg)))
     dlg.deleteLater()

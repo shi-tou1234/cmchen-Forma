@@ -15,6 +15,7 @@ BAD_IMAGE = "图片无法读取，请检查文件是否完整及是否有读取�
 BAD_ARCHIVE = "文档包损坏或内容不完整，请重新下载或另存一份。"
 CANCELLED = "任务已取消"
 TIMEOUT = "任务超时，可在设置中延长时限"
+OUTPUT_FOLDER = "请设置完整的输出目录"
 
 
 def error_text(error):
