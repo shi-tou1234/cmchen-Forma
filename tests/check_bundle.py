@@ -75,6 +75,28 @@ def desktop(exe):
             proc.wait()
 
 
+def check_text(root):
+    path = root / "识别原文.md"
+    needle = "📝[B].核对"
+    text = "开头\n" + "甲" * 29_995 + needle + "\n" + needle.lower()
+    original = text.replace("\n", "\r\n").encode("utf-16")
+    path.write_bytes(original)
+
+    def preview(**options):
+        result = run(dict(paths=[path], target="probe", options=dict(view="preview", text_only=True, **options)))
+        assert not result["previews"]
+        return result["items"][0]
+
+    first = preview()
+    assert first["parts"] == 2 and first["text"] + preview(part=2)["text"] == text
+    hit = preview(query=needle)
+    assert hit["line"] == 2 and hit["text"].endswith(needle) and len(hit["text"]) == 30_000
+    next_hit = preview(query=needle, offset=hit["match"][1])
+    assert next_hit["part"] == 2 and next_hit["match"][0] == text.index(needle.lower())
+    assert path.read_bytes() == original
+    print("Text parts, CRLF, Unicode, cross-part search and next match OK", flush=True)
+
+
 def check_tiff(root):
     source = root / "双页扫描.tif"
     pages = [Image.new("1", (96, 144), fill) for fill in (0, 1)]
@@ -159,8 +181,19 @@ def check_sheets(root):
     assert item["sample"]["rows"] == preview["rows"] and item["sample"]["more_rows"]
     assert item["delimiter"] == "," and not item["more_text"] and not saved["previews"]
     assert item["text"] == Path(outputs[-1]).read_bytes().decode("utf-8-sig")
+    first_csv = Path(outputs[0])
+    original_csv = first_csv.read_bytes()
+    imported = run(dict(job, paths=[first_csv], name="重读", target="xlsx"))
+    book = load_workbook(imported["paths"][0], read_only=True)
+    try:
+        assert list(book.active.values) == [
+            (f"01{row:03}", "复核,记录\n下一行", str(-row), None) for row in range(120)
+        ]
+    finally:
+        book.close()
+    assert first_csv.read_bytes() == original_csv
     assert source.read_bytes() == original
-    print("XLSX sample, 12 visible CSVs and saved CSV grid + raw text OK", flush=True)
+    print("XLSX sample, 12 visible CSVs, grid + raw text and CSV reimport OK", flush=True)
 
 
 def check(exe, root):
@@ -178,6 +211,7 @@ def check(exe, root):
     for t in ("jpg", "webp", "avif", "tiff", "ico"):
         with Image.open(convert(src, t)) as im:
             im.load()
+    check_text(root)
     check_tiff(root)
     check_sheets(root)
     check_slide_text(root)

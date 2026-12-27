@@ -1,16 +1,13 @@
 """Inspect published CSV files without running a spreadsheet application."""
 
-from pathlib import Path
-
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QComboBox, QPlainTextEdit, QWidget
 
 from .resultpreview import PreviewDialog
 from .sheetpreview import SampleGrid
-from .widgets import Elided, box, btn, combo, lbl, open_folder, row, spin
-
-SEPARATORS = {",": "逗号", ";": "分号", "\t": "制表符"}
+from .sheets import SEPARATORS
+from .widgets import box, btn, lbl, open_folder, row
 
 
 class CSVPreview(PreviewDialog):
@@ -18,28 +15,7 @@ class CSVPreview(PreviewDialog):
         super().__init__(parent, series)
         layout = box(self, m=14, g=9)
         self.choices = {}
-        self.position = None
-        if len(series) > 1:
-            self.files = combo([Path(path).name for path in series])
-            self.files.setAccessibleName("按文件名切换 CSV")
-            self.files.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-            layout.addWidget(self.files)
-            self.position = spin(1, len(series), "", 1)
-            self.position.setAccessibleName("CSV 文件序号")
-            self.position.setToolTip("Ctrl + G 输入序号，回车跳转")
-            self.position.setMinimumWidth(76)
-            self.previous = btn("上一份", self.position.stepDown)
-            self.next = btn("下一份", self.position.stepUp)
-            self.previous.setToolTip("Ctrl + Page Up")
-            self.next.setToolTip("Ctrl + Page Down")
-            layout.addWidget(row(self.previous, None, self.position, lbl(f"/ {len(series)} 份"), None, self.next))
-            self.files.currentIndexChanged.connect(lambda i: self.position.setValue(i + 1))
-            self.position.valueChanged.connect(self.change)
-        else:
-            name = Path(series[0]).name
-            caption = Elided(name)
-            caption.setToolTip(name)
-            layout.addWidget(caption)
+        self.setup_files(layout, "CSV 文件", "份", modifier="Ctrl + ")
         self.separator = QComboBox()
         self.separator.setAccessibleName("预览分隔符")
         self.separator.addItem("自动")
@@ -79,14 +55,7 @@ class CSVPreview(PreviewDialog):
         self.change(1)
 
     def change(self, number):
-        self.path = self.series[number - 1]
-        name = Path(self.path).name
-        self.setWindowTitle("结果预览  ·  " + name)
-        if self.position:
-            self.files.setCurrentIndex(number - 1)
-            self.files.setToolTip(name)
-            self.previous.setEnabled(number > 1)
-            self.next.setEnabled(number < len(self.series))
+        self.select_file(number)
         with QSignalBlocker(self.separator):
             self.separator.setCurrentIndex(self.choices.get(self.path, 0))
         self.request()

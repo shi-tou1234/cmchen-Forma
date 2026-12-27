@@ -21,6 +21,8 @@ HEIF = HOME / "HEIF/HEIF.exe" if getattr(sys, "frozen", False) else HOME / "heif
 if not HEIF.is_file():
     RASTER = [k for k in RASTER if k not in ("heic", "heif")]
 IMAGE = RASTER + "svg psd psb raw".split()
+RAW_EXTENSIONS = ("dng", "arw", "cr2", "cr3", "nef", "raf", "rw2", "orf", "pef")
+IMAGE_SUFFIXES = tuple("." + k for k in (*IMAGE, "jpeg", "tif", *RAW_EXTENSIONS) if k != "raw")
 PDF_INPUTS = frozenset([*IMAGE, "pdf"])
 PDF_EXPORTS = ("pdf", "merge", "split")
 WORD = "doc docx odt rtf txt html md".split()
@@ -388,8 +390,7 @@ def inspect_zip(p):
     raise ValueError("无法识别的 Office 文档包")
 
 
-def detect(p):
-    p = local(p)
+def binary_kind(p):
     require(p.is_file() and 0 < p.stat().st_size <= MAX_SIZE, "文件不存在、为空或超过 512 MiB")
     with p.open("rb") as f:
         b = f.read(8192)
@@ -428,9 +429,7 @@ def detect(p):
         return "rtf"
     if b.startswith(b"8BPS"):
         return "psb" if b[4:6] == b"\0\2" else "psd"
-    if ext in ("dng", "arw", "cr2", "cr3", "nef", "raf", "rw2", "orf", "pef") and b.startswith(
-        (b"II", b"MM", b"FUJIFILM", b"\0\0\0")
-    ):
+    if ext in RAW_EXTENSIONS and b.startswith((b"II", b"MM", b"FUJIFILM", b"\0\0\0")):
         return "raw"
     if b[4:8] == b"ftyp":
         if b"avif" in b[:64] or b"avis" in b[:64]:
@@ -449,10 +448,30 @@ def detect(p):
         (b"\0\0\1\0", "ico"),
     ]:
         if b.startswith(sig):
+            # Text such as BM001 shares BMP's prefix, but not its binary header.
+            if k == "bmp" and b"\0" not in b[:18]:
+                continue
             return k
     if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
         return "webp"
+    return None
+
+
+def check_csv_text(text):
+    require(not re.search(r"[\0-\x08\x0b\x0c\x0e-\x1f]", text), "文件内容无法识别")
+    require(any(x in text for x in ",;\t\r\n"), "CSV 缺少字段或行分隔符")
+
+
+def detect(p):
+    p = local(p)
+    if kind := binary_kind(p):
+        return kind
+    ext = p.suffix.lower()[1:]
     s = read_text(p)
+    if ext == "csv":
+        # Markup and heading characters are ordinary CSV cell contents.
+        check_csv_text(s)
+        return "csv"
     require(not re.search(r"[\0-\x08\x0e-\x1f]", s), "文件内容无法识别")
     if re.search(r"<svg(?:\s|>)", s[:4096], re.I):
         require(ET.fromstring(s).tag.split("}")[-1] == "svg", "SVG 结构不正确")
@@ -461,10 +480,7 @@ def detect(p):
         return "html"
     if ext in ("md", "markdown") or re.search(r"^#{1,6} ", s, re.M):
         return "md"
-    if ext in ("txt", "csv", "htm", "html", "log"):
-        if ext == "csv":
-            require(any(x in s for x in ",;\t\n"), "CSV 缺少字段或行分隔符")
-            return "csv"
+    if ext in ("txt", "htm", "html", "log"):
         return "txt"
     try:
         csv.Sniffer().sniff(s[:4096], delimiters=",;\t")

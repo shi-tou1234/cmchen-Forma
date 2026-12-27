@@ -40,6 +40,7 @@ from .core import (
     DATA,
     ENGINES,
     IMAGE,
+    IMAGE_SUFFIXES,
     MAX_PACK_FILES,
     MAX_PAGES,
     MAX_WORKSPACE_PAGES,
@@ -58,6 +59,7 @@ from .core import (
     safe_name,
     size,
 )
+from .csvoptions import CSVOptions
 from .editor import Editor
 from .slideoptions import SlideOptions
 from .slidepreview import SlidePreview
@@ -82,6 +84,7 @@ from .widgets import (
     preview,
     preview_csv,
     preview_images,
+    preview_text,
     probe,
     row,
     scroll,
@@ -450,6 +453,15 @@ class Convert(QWidget):
             "只读预览，公式取缓存值。没有缓存时留空。",
         )
         props.addWidget(self.sheets)
+        self.csv_input = CSVOptions()
+        self.csv_input.changed.connect(self.review_options)
+        self.csv_input.separator.currentIndexChanged.connect(self.update_sample)
+        self.bind_sample(
+            "csv", ("xlsx", "xls", "ods", "pdf"), "分列", self.sample,
+            lambda item: self.sample.select(item, self.csv_input.separator.currentData()),
+            "分列预览只显示 CSV 原文，数字和日期识别结果请核对成品。",
+        )
+        props.addWidget(self.csv_input)
         self.direction = combo(["上下拼接", "左右拼接"])
         props.addWidget(self.direction)
         self.duration = spin(300, 60000, " 毫秒", 20)
@@ -742,6 +754,7 @@ class Convert(QWidget):
             self.sample_btn.setChecked(False)
             self.sample_btn.hide()
             self.sheets.set_items([])
+            self.csv_input.set_scope([], None)
             self.target.clear()
             self.menu_signature = None
             return
@@ -806,6 +819,7 @@ class Convert(QWidget):
             self.whole_target = t
         kinds = {i["kind"] for i in active}
         imgs = kinds <= set(IMAGE)
+        self.csv_input.set_scope(active, t)
         pdf = kinds == {"pdf"}
         group = t in ("merge", "join", "animate")
         pdfout = kinds <= PDF_INPUTS and t in PDF_EXPORTS
@@ -940,6 +954,8 @@ class Convert(QWidget):
         hints = []
         if not self.sheets.isHidden():
             hints.append(self.sheets.review())
+        if self.csv_input.scope:
+            hints.append(self.csv_input.review())
         if not self.searchable.isHidden() and self.searchable.isChecked():
             hints.append("识别中英文，跳过已有文字的页")
         if not self.bookmarks.isHidden() and self.bookmarks.isChecked():
@@ -1099,6 +1115,8 @@ class Convert(QWidget):
                 params["bookmarks"] = False
             if group[0]["kind"] in COM_APPS["ms"] and t in ("pdf", "png", "jpg"):
                 params["engine"] = self.host.engine
+            if group[0]["kind"] == "csv":
+                params.update(self.csv_input.options())
             if not any(x.get("locked") for x in group):
                 params["pw"] = ""
             if t in PDF_EXPORTS and params["pw"]:
@@ -1378,6 +1396,8 @@ class Tasks(QWidget):
         return next((self.rows[i] for i in self.selected() if self.rows[i].get("paths")), None)
 
     def show_result(self):
+        from .textreader import text_kind
+
         r = self.chosen()
         if not r:
             return
@@ -1385,7 +1405,9 @@ class Tasks(QWidget):
         path = paths[0]
         if all(p.lower().endswith(".csv") for p in paths):
             return preview_csv(self, paths)
-        if len(paths) > 1 and all(p.lower().endswith((".png", ".jpg", ".jpeg", ".webp")) for p in paths):
+        if all(text_kind(Path(p)) for p in paths):
+            return preview_text(self, paths)
+        if all(p.lower().endswith(IMAGE_SUFFIXES) for p in paths):
             return preview_images(self, series=paths)
         series = paths if r.get("split") else ()
         if len(paths) > 1 and not series:

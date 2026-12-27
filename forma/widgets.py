@@ -599,6 +599,14 @@ def preview_images(parent, data=None, *, series=()):
     dialog.deleteLater()
 
 
+def preview_text(parent, series):
+    from .textpreview import TextPreview
+
+    dialog = TextPreview(parent, series)
+    dialog.exec()
+    dialog.deleteLater()
+
+
 def preview_csv(parent, series):
     from .csvpreview import CSVPreview
 
@@ -609,6 +617,7 @@ def preview_csv(parent, series):
 
 def preview(parent, path, pw="", *, series=(), source_kind=None):
     from .core import IMAGE
+    from .textreader import text_kind
 
     # Imported documents have an inspected type even when their suffix is misleading.
     kind = source_kind or Path(path).suffix.lower().lstrip(".")
@@ -618,6 +627,8 @@ def preview(parent, path, pw="", *, series=(), source_kind=None):
         return open_folder(path)
     if not series and kind == "csv" and not source_kind:
         return preview_csv(parent, [path])
+    if not series and not source_kind and text_kind(Path(path)):
+        return preview_text(parent, [path])
     data = probe(
         parent, [path], "preview", pw=pw, pdf_only=pdf_only, on_error=issues.append if pdf_only else None,
         include_bookmarks=True, engine=getattr(parent.window(), "engine", "auto"),

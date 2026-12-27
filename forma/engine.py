@@ -92,18 +92,35 @@ def save_cover(work, path, kind, doc=None):
         image.save(work / "cover.png", compress_level=1)
 
 
+def text_preview(paths, opts, mtimes):
+    csv_input = opts.get("csv_only")
+    label = "CSV" if csv_input else "文本"
+    require(opts.get("view") == "preview" and len(paths) == 1, f"每次预览一份{label}。")
+    path = paths[0]
+    changed = f"{label}已变更，请重新读取。"
+    try:
+        item = source_info(path, "csv" if csv_input else "txt")
+        require(not mtimes or mtimes == [item["mtime"]], changed)
+        if csv_input:
+            from .sheets import read_csv_result
+
+            item.update(read_csv_result(path, opts.get("delimiter")))
+        else:
+            from .textreader import read_part
+
+            item.update(read_part(path, opts))
+        current = path.stat()
+    except FileNotFoundError as error:
+        raise ValueError(f"{label}文件已移动或不存在，请检查所在目录。") from error
+    require(current.st_mtime_ns == item["mtime"] and current.st_size == item["bytes"], changed)
+    return {"items": [item]}
+
+
 def probe(paths, opts, work, progress):
     rows = []
     mode = opts.get("view", "")
     if mode == "pdf":
         return pdf_thumbnails(paths, opts, work, progress)
-    if opts.get("csv_only"):
-        from .sheets import read_csv_result
-
-        require(mode == "preview" and len(paths) == 1, "每次预览一份 CSV。")
-        item = source_info(paths[0], "csv")
-        item.update(read_csv_result(paths[0], opts.get("delimiter")))
-        return {"items": [item]}
     cover = not mode and opts.get("cover") and len(paths) == 1
     if mode and mode not in ("sheet", "slide"):
         from . import images, pdf
@@ -180,12 +197,11 @@ def probe(paths, opts, work, progress):
                 after.thumbnail((1360, 960))
                 after.save(work / "after.png", compress_level=1)
             elif mode in ("image", "preview") and k in IMAGE:
-                im = images.load(path, k, details=item)
-                item["dims"] = list(im.size)
                 if mode == "preview":
-                    im.thumbnail((1300, 1000))
-                    im.info.pop("exif", None)
+                    im = images.preview(path, k, item)
                 else:
+                    im = images.load(path, k, details=item)
+                    item["dims"] = list(im.size)
                     item["meta"] = images.metadata(im)
                     require(
                         im.width * im.height <= 24_000_000, "编辑画布上限 2400 万像素，先用转换页缩小图片"
@@ -253,7 +269,9 @@ def execute(job, work, progress=lambda n: None):
     paths = [local(p) for p in job["paths"]]
     o = job.get("options", {})
     if target == "probe":
-        for flag, name in (("pdf_only", "PDF"), ("image_only", "图片"), ("csv_only", "CSV")):
+        if o.get("text_only") or o.get("csv_only"):
+            return text_preview(paths, o, job.get("mtimes"))
+        for flag, name in (("pdf_only", "PDF"), ("image_only", "图片")):
             if o.get(flag):
                 require(all(p.is_file() for p in paths), f"{name} 已移动或不存在，请检查所在目录。")
     if job.get("mtimes"):

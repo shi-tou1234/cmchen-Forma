@@ -160,6 +160,25 @@ def load(p, k, width=0, *, details=None):
         return ImageOps.exif_transpose(im).convert("RGBA")
 
 
+def preview(path, kind, details):
+    """Decode the current image once and reject a version change during the read."""
+    try:
+        im = load(path, kind, details=details)
+        details["dims"] = list(im.size)
+        im.thumbnail((1300, 1000))
+        im.info.pop("exif", None)
+        current = path.stat()
+    except FileNotFoundError as error:
+        raise ValueError("图片已移动或不存在，请检查所在目录。") from error
+    except OSError as error:
+        raise ValueError("图片无法读取，请检查文件是否完整及是否有读取权限。") from error
+    require(
+        current.st_mtime_ns == details["mtime"] and current.st_size == details["bytes"],
+        "图片已变更，请重新读取。",
+    )
+    return im
+
+
 def metadata(im):
     data = im.getexif()
     result = {

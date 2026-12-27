@@ -2,7 +2,6 @@
 
 import csv
 import io
-import re
 import zipfile
 from collections import Counter
 from contextlib import closing, contextmanager
@@ -10,12 +9,12 @@ from itertools import chain, islice, repeat
 
 from defusedxml import ElementTree as ET
 
-from .core import MAX_PACK_FILES, MAX_SIZE, decode_text, require
+from .core import MAX_PACK_FILES, binary_kind, check_csv_text, decode_text, detect, require
 
 MAX_CELLS = 5_000_000
 MAX_ROWS = 1_048_576
 MAX_COLUMNS = 16_384
-DELIMITERS = (",", ";", "\t")
+SEPARATORS = {",": "逗号", ";": "分号", "\t": "制表符"}
 CSV_SAMPLE_BYTES = 1024**2
 
 
@@ -64,23 +63,22 @@ def visible_first(info):
 
 
 def import_csv(src, out):
+    """The canonical input from prepare_csv has already passed the Excel limits."""
     from openpyxl import Workbook
     from openpyxl.cell import WriteOnlyCell
 
     book = Workbook(write_only=True)
     sheet = book.create_sheet()
     with src.open(encoding="utf-8", newline="") as stream:
-        for i, values in enumerate(csv.reader(stream)):
-            require(i < MAX_ROWS and len(values) <= MAX_COLUMNS, "数据超过 Excel 行列上限")
+        for values in csv.reader(stream):
             row = []
             for value in values:
-                require(len(value) <= 32767, "单元格超过 Excel 文字上限")
                 cell = WriteOnlyCell(sheet, value=value)
                 cell.data_type = "s"
                 row.append(cell)
             sheet.append(row)
     book.save(out("xlsx"))
-    return "已按文本导入，保留前导零"
+    return "已按文本导入，保留前导零和公式原文"
 
 
 def csv_value(value):
@@ -183,31 +181,62 @@ def guess_delimiter(text):
         matches = max(counts.values())
         return matches / len(widths), counts[widths[0]] == matches, matches
 
-    return max(DELIMITERS, key=score)
+    return max(SEPARATORS, key=score)
+
+
+def csv_delimiter(text, delimiter):
+    if delimiter is None:
+        return guess_delimiter(text)
+    require(isinstance(delimiter, str) and delimiter in SEPARATORS, "请选择逗号、分号或制表符作为分隔符。")
+    return delimiter
+
+
+def csv_rows(text, delimiter):
+    """Use identical quoting, line ending and whitespace rules in preview and import."""
+    with io.StringIO(text, newline="") as stream:
+        yield from csv.reader(stream, delimiter=delimiter, strict=True)
+
+
+def prepare_csv(text, dest, delimiter, *, literal=False):
+    """Normalise input for the downstream converter before publishing anything."""
+    delimiter = csv_delimiter(text, delimiter)
+    with dest.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream)
+        try:
+            for number, values in enumerate(csv_rows(text, delimiter), 1):
+                if literal:
+                    # Check the full input before starting the write-only workbook.
+                    require(number <= MAX_ROWS and len(values) <= MAX_COLUMNS, "数据超过 Excel 行列上限")
+                    require(all(len(v) <= 32767 for v in values), "单元格超过 Excel 文字上限")
+                    writer.writerow(values)
+                    continue
+                # Calc can interpret leading operators. Protect them in its temporary CSV.
+                writer.writerow(
+                    "'" + s
+                    if s.lstrip().startswith(("=", "+", "@", "-"))
+                    and not s.strip().lstrip("-").replace(".", "", 1).isdigit()
+                    else s
+                    for s in values
+                )
+        except csv.Error:
+            raise ValueError("CSV 无法分列，请检查分隔符、引号和字段长度。") from None
 
 
 def read_csv_result(path, delimiter=None):
     """Check only the prefix of an exported file. Never open markup as a document."""
-    require(0 < path.stat().st_size <= MAX_SIZE, "CSV 为空或超过 512 MiB")
+    valid = not binary_kind(path) if path.suffix.lower() == ".csv" else detect(path) == "csv"
+    require(valid, "此文件已不是 CSV，请检查所在目录。")
     with path.open("rb") as stream:
         data = stream.read(CSV_SAMPLE_BYTES + 1)
-    # Check the bounded sample as text. A header like BMI also starts with the BMP signature.
-    require(
-        path.suffix.lower() == ".csv" and not data.startswith((b"%PDF-", b"{\\rtf", b"PK\x03\x04")),
-        "此文件已不是 CSV，请检查所在目录。",
-    )
     partial = len(data) > CSV_SAMPLE_BYTES
     text = decode_text(data[:CSV_SAMPLE_BYTES], partial=partial)
-    require(not re.search(r"[\0-\x08\x0e-\x1f]", text), "文件内容无法识别")
-    require(any(x in text for x in ",;\t\r\n"), "CSV 缺少字段或行分隔符")
+    check_csv_text(text)
     return preview_csv(text, delimiter, partial=partial)
 
 
 def preview_csv(text, delimiter=None, *, partial=False):
     """Read only the first records. Never evaluate formulas or modify the CSV."""
-    if delimiter is None:
-        delimiter = guess_delimiter(text)
-    require(delimiter in DELIMITERS, "请选择逗号、分号或制表符作为分隔符。")
+    delimiter = csv_delimiter(text, delimiter)
     data = dict(delimiter=delimiter, text=text[:30_000], more_text=partial or len(text) > 30_000)
     if partial:
         # Never present an unterminated final field as a value on disk.
@@ -216,8 +245,7 @@ def preview_csv(text, delimiter=None, *, partial=False):
             return dict(data, sample_error="首行超过 1 MiB，仅显示原文。")
         text = text[:end]
     try:
-        with io.StringIO(text, newline="") as stream:
-            data["sample"] = sample_rows(csv.reader(stream, delimiter=delimiter, strict=True))
+        data["sample"] = sample_rows(csv_rows(text, delimiter))
         if partial and not data["sample"]["more_rows"]:
             data["sample"]["partial"] = True
     except csv.Error:

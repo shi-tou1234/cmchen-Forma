@@ -6,6 +6,7 @@ from string import ascii_uppercase
 from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import QAbstractItemView, QComboBox, QTableWidget, QTableWidgetItem, QWidget
 
+from .sheets import SEPARATORS
 from .widgets import Elided, PreviewReader, box, lbl, row
 
 
@@ -122,6 +123,8 @@ class SheetPreview(PreviewReader, SampleGrid):
 
     def select(self, item, choice):
         self.source = (item["path"], item["mtime"])
+        self.csv_input = item["kind"] == "csv"
+        self.table.setAccessibleName("CSV 分列预览，只读" if self.csv_input else "工作表数据预览，只读")
         names = item.get("worksheets", []) if choice == "all" else []
         with QSignalBlocker(self.tabs):
             self.tabs.clear()
@@ -131,14 +134,36 @@ class SheetPreview(PreviewReader, SampleGrid):
         self.show()
         self.request(1 if choice == "all" else choice)
 
-    def request(self, number):
+    def request(self, choice):
         self.clear_data()
-        self.status.setText("正在读取工作表…")
-        self.request_read(*self.source, view="sheet", sheet=number)
+        if self.csv_input:
+            self.delimiter = choice
+            self.status.setText("正在读取 CSV…")
+            self.request_read(*self.source, view="preview", csv_only=True, delimiter=choice)
+        else:
+            self.status.setText("正在读取工作表…")
+            self.request_read(*self.source, view="sheet", sheet=choice)
 
     def display(self, result):
-        data = result["items"][0]["sample"]
+        info = result["items"][0]
+        if self.csv_input:
+            return self.show_csv(info)
+        data = info["sample"]
         if self.nav.isHidden():
             self.caption.setText(f"{data['number']} / {data['count']}  ·  {data['title']}")
             self.caption.show()
         self.show_sample(data, note="", empty="空白工作表")
+
+    def show_csv(self, item):
+        label = SEPARATORS[item["delimiter"]]
+        prefix = "自动识别为" if self.delimiter is None else "分隔符 · "
+        self.caption.setText(prefix + label)
+        self.caption.show()
+        if "sample_error" in item:
+            self.status.setText(item["sample_error"])
+            return
+        data = item["sample"]
+        note = "分列预览，显示 CSV 原文。"
+        if data.get("partial"):
+            note += "仅显示前 1 MiB 内的完整记录。"
+        self.show_sample(data, note=note, empty="这份 CSV 是空白表。")

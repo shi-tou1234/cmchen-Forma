@@ -83,6 +83,109 @@ def test_image_series_probe_rejects_replaced_files_and_missing_results(tmp_path)
         run(job)
 
 
+@pytest.mark.parametrize("moved, message", [(True, "图片已移动"), (False, "图片已变更")])
+def test_image_changed_during_decode_never_reaches_the_preview(tmp_path, monkeypatch, moved, message):
+    from forma import images
+
+    path = tmp_path / "扫描.png"
+    Image.new("RGB", (128, 172), "green").save(path)
+    job = dict(paths=[path], target="probe", options=dict(view="preview", image_only=True))
+    job["mtimes"] = [path.stat().st_mtime_ns]
+    load = images.load
+
+    def replace_after_loading(*args, **kwargs):
+        image = load(*args, **kwargs)
+        if moved:
+            path.rename(tmp_path / "原图.png")
+        else:
+            Image.new("RGB", (12, 18), "blue").save(path)
+        return image
+
+    monkeypatch.setattr(images, "load", replace_after_loading)
+    with pytest.raises(ValueError, match=message):
+        execute(job, tmp_path)
+    assert not (tmp_path / "image.png").exists()
+
+
+def test_unreadable_image_uses_a_short_recovery_message(tmp_path):
+    path = tmp_path / "无效.png"
+    path.write_bytes(b"\x89PNG\r\n\x1a\n")
+    job = dict(paths=[path], target="probe", options=dict(view="preview", image_only=True))
+    with pytest.raises(ValueError, match="图片.*(不完整|损坏|无法读取)"):
+        execute(job, tmp_path)
+    assert not (tmp_path / "image.png").exists()
+
+
+def test_single_history_image_recovers_in_place_and_rejects_non_image(win, app, tmp_path, monkeypatch):
+    from forma import ui
+
+    path = tmp_path / ("归档扫描件" * 12 + ".JPEG")
+    notices = []
+    monkeypatch.setattr(ui, "warn", lambda parent, text: notices.append(text))
+    win.resize(360, 600)
+    win.goto(4)
+    win.tasks.add(dict(title="另存", state="已完成", before=80, note="", paths=[str(path)]))
+    win.tasks.persist()
+    history = win.settings.value("history")
+    win.tasks.table.selectRow(0)
+
+    def inspect(d):
+        wait_for(app, lambda: "已移动" in d.status.text())
+        assert d.name.text() == path.name and d.width() <= 360
+        assert d.retry.isVisible() and not d.fit.isEnabled() and d.folder.isEnabled()
+        assert not d.scroll.isVisible() and "第 1 张" not in d.problem.text()
+        path.write_bytes(b"%PDF-1.7\n")
+        d.retry.click()
+        wait_for(app, lambda: "不是图片" in d.status.text())
+        assert not d.sheet.isVisible() and not d.mtimes
+        exif = Image.Exif()
+        exif[274] = 6
+        Image.new("RGB", (120, 80), "teal").save(path, exif=exif)
+        original = path.read_bytes()
+        QTest.keyClick(d, Qt.Key_F5)
+        wait_for(app, d.sheet.isVisible)
+        assert d.fit.isEnabled() and not d.retry.isVisible()
+        assert "80 × 120" in d.status.text() and d.sheet.page.height() == 120
+        assert list(d.mtimes) == [str(path)] and path.read_bytes() == original
+        assert d.width() <= 360 and not d.problem.isVisible()
+
+    inspect_preview(win, path, inspect, from_history=True)
+    win.tasks.persist()
+    assert not notices and win.settings.value("history") == history
+
+
+def test_renamed_bmp_and_tiff_share_history_navigation(win, app, tmp_path):
+    paths = [tmp_path / "前页.BMP", tmp_path / "附录.TiF"]
+    Image.new("RGB", (160, 90), "red").save(paths[0])
+    Image.new("RGB", (810, 1200), "blue").save(
+        paths[1], save_all=True, append_images=[Image.new("RGB", (90, 90), "green")]
+    )
+    originals = [p.read_bytes() for p in paths]
+    win.goto(4)
+    win.tasks.add(dict(title="重命名", state="已完成", before=80, note="", paths=list(map(str, paths))))
+    win.tasks.table.selectRow(0)
+
+    def inspect(d):
+        wait_for(app, d.sheet.isVisible)
+        assert d.files.count() == 2 and d.sheet.page.toImage().pixelColor(1, 1).name() == "#ff0000"
+        QTest.keyClick(d, Qt.Key_PageDown)
+        wait_for(app, d.sheet.isVisible)
+        assert d.files.currentText() == paths[1].name
+        assert "TIFF" in d.status.text() and "仅预览第一页" in d.status.text()
+        assert d.sheet.page.toImage().pixelColor(1, 1).name() == "#0000ff"
+        wide = d.status.text()
+        assert "预览已缩小" in wide and "\n" not in wide
+        d.resize(360, 574)
+        app.processEvents()
+        assert d.width() <= 360 and "\n仅预览第一页  ·  预览已缩小" in d.status.text()
+        d.resize(860, 734)
+        app.processEvents()
+        assert d.status.text() == wide
+
+    inspect_preview(win, paths[0], inspect, from_history=True)
+    assert [p.read_bytes() for p in paths] == originals
+
+
 def test_history_previews_numbered_pngs_in_order_and_skips_a_moved_file(win, app, tmp_path):
     src = scans(tmp_path)
     home = win.home
