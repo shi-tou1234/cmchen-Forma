@@ -185,6 +185,30 @@ def test_keyboard_can_preview_without_changing_the_export_selection(win, app, tm
     assert view.name.accessibleName() and view.folder.accessibleName()
 
 
+def test_page_range_shortcut_reaches_compact_selection_and_recovers_from_errors(win, app, tmp_path):
+    win.resize(360, 600)
+    win.set_motion(True)
+    src = document(tmp_path, "按页码", ["A", "B", "C", "D"])
+    win.dispatch([str(src)], "pdf")
+    win.activateWindow()
+    view = win.pdf
+    view.work.select(2)
+    view.name.setText("保留名称")
+    view.name.setFocus()
+    app.processEvents()
+    QTest.keyClick(view.name, Qt.Key_G, Qt.ControlModifier)
+    app.processEvents()
+    assert view.page_range.isVisible() and view.page_range.hasFocus()
+    QTest.keyClicks(view.page_range, "4-1")
+    QTest.keyClick(view.page_range, Qt.Key_Return)
+    assert view.page_range.selectedText() == "4-1" and view.selection_refs() == {(0, 0)}
+    QTest.keyClicks(view.page_range, "2,4")
+    QTest.keyClick(view.page_range, Qt.Key_Return)
+    assert view.pages.hasFocus() and view.pages.currentRow() == 1
+    assert view.selection_refs() == {(0, 1), (0, 3)}
+    assert view.name.text() == "保留名称"
+
+
 def test_compact_selection_count_and_action_follow_the_live_selection(win, app, tmp_path):
     win.resize(360, 600)
     win.set_motion(True)

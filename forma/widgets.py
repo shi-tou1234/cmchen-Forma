@@ -264,6 +264,11 @@ def combo(values, index=0):
     return w
 
 
+def focus_input(field):
+    field.setFocus(Qt.ShortcutFocusReason)
+    field.selectAll()
+
+
 def spin(value=0, maxi=30000, suffix="", mini=0):
     w = QSpinBox()
     w.setRange(mini, maxi)

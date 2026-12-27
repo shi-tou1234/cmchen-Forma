@@ -38,6 +38,7 @@ from .widgets import (
     box,
     btn,
     combo,
+    focus_input,
     fold,
     lbl,
     panel,
@@ -198,7 +199,7 @@ class PDFView(QWidget):
         self.page_range.setMaxLength(2048)
         self.page_range.setMinimumWidth(0)
         self.page_range.setPlaceholderText("1-5,8")
-        self.page_range.setToolTip("按当前顺序输入页码，例如 1-5,8,12-20，按回车选中")
+        self.page_range.setToolTip("Ctrl + G 选页。按当前顺序输入页码，例如 1-5,8,12-20，按回车选中。")
         self.page_range.returnPressed.connect(self.select_range)
         self.range_bar = row(self.page_range, btn("选页", self.select_range, "link"))
         left.addWidget(self.range_bar)
@@ -332,6 +333,7 @@ class PDFView(QWidget):
         self.timer.timeout.connect(self.full_page)
         for key, fn in [
             ("Delete", self.delete),
+            ("Ctrl+G", self.focus_range),
             ("Ctrl+R", self.rotate),
             ("Ctrl+S", self.save),
             ("Ctrl+Z", self.undo),
@@ -647,6 +649,11 @@ class PDFView(QWidget):
             plan[i] = ref
         self.reorder(plan)
 
+    def focus_range(self):
+        if self.pages.count() > 1:
+            self.work.select(0)
+            focus_input(self.page_range)
+
     def select_range(self):
         pages = self.pages
         rows = set()
@@ -655,11 +662,14 @@ class PDFView(QWidget):
             if match:
                 first, last = int(match[1]), int(match[2] or match[1])
             if not match or not 1 <= first <= last <= pages.count():
-                self.page_range.selectAll()
-                self.host.message(f"页码须在 1 到 {pages.count()} 之间，例如 1-3,5")
+                focus_input(self.page_range)
+                example = "1-3,5" if pages.count() >= 5 else "1-2"
+                self.host.message(f"页码须在 1 到 {pages.count()} 之间，例如 {example}")
                 return
             rows.update(range(first - 1, last))
         self.choose_rows(rows)
+        if self.page_range.hasFocus():
+            pages.setFocus(Qt.ShortcutFocusReason)
 
     def choose_rows(self, rows):
         if not rows:
