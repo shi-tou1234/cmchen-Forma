@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pymupdf as fitz
+import pytest
 from PIL import Image
 
 from forma.jobs import run
@@ -68,3 +69,38 @@ def test_combined_sources_follow_first_exported_page_and_skip_photos(tmp_path):
         assert result.get_toc() == [[1, "同名", 4], [1, "另一份", 1], [1, "同名", 3]]
         assert len(result) == 5 and result[2].get_text() == result[4].get_text()
         assert result[1].get_pixmap().pixel(5, 5) == (128, 128, 128)
+
+
+@pytest.mark.parametrize("split", [dict(split_after="2,4"), dict(split_every=2)])
+def test_split_remaps_each_part_independently_and_preserves_output_password(tmp_path, split):
+    source = pdf_file(tmp_path, "A", 4, [[1, "章一", 1], [2, "正文", 2], [1, "章二", 3]], "source")
+    pages = [[0, n, 0] for n in (1, 0, 2, 1, 3)]
+    files, note = export(
+        tmp_path, [source], "split", bookmarks=True, pages=pages, pw="source", newpw="output", **split
+    )
+    assert len(files) == 3
+    expected = [[[1, "章一", 2], [2, "正文", 1]], [[1, "正文", 2], [1, "章二", 1]], []]
+    for file, bookmarks in zip(files, expected, strict=True):
+        with fitz.open(file) as result:
+            assert result.needs_pass and result.authenticate("output")
+            assert result.get_toc() == bookmarks
+    assert "3 份 PDF" in note and "保留 4 条书签" in note
+
+
+def test_only_local_page_destinations_are_rebuilt(tmp_path):
+    toc = [
+        [1, "外部网页", -1, {"kind": fitz.LINK_URI, "uri": "https://example.invalid/"}],
+        [2, "内部章节", 2],
+        [1, "外部文件", -1, {"kind": fitz.LINK_GOTOR, "file": "other.pdf", "page": 0, "zoom": 0}],
+        [1, "空分组", -1],
+        [2, "保留同页标题", 2],
+    ]
+    source = pdf_file(tmp_path, "Mixed", 2, toc)
+    (output,), _ = export(tmp_path, [source], bookmarks=True)
+    with fitz.open(output) as result:
+        assert result.get_toc() == [[1, "内部章节", 2], [1, "保留同页标题", 2]]
+        assert all(dest["kind"] == fitz.LINK_GOTO for _, _, _, dest in result.get_toc(simple=False))
+    (none,), note = export(tmp_path, [source], pages=[[0, 0, 0]], bookmarks=True)
+    with fitz.open(none) as result:
+        assert result.get_toc() == []
+    assert "没有指向导出页面的书签" in note

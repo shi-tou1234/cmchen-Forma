@@ -341,9 +341,9 @@ def convert(paths, kinds, target, o, out, progress):
             if status:
                 counts[status] += 1
             progress(5 + (75 if searchable or target in ("pdf", "merge") else 24) * (n + 1) // len(pages))
+        bookmarks = Bookmarks(inputs) if pdf_output and o.get("bookmarks") else None
         if target in ("pdf", "merge"):
             progress(85)
-            bookmarks = Bookmarks(inputs) if o.get("bookmarks") else None
             if bookmarks:
                 bookmarks.apply(doc, pages)
             write(doc, out("pdf"), o)
@@ -360,9 +360,14 @@ def convert(paths, kinds, target, o, out, progress):
             for i, (start, stop) in enumerate(groups, 1):
                 with fitz.open() as part:
                     part.insert_pdf(doc, from_page=start, to_page=stop - 1)
+                    if bookmarks:
+                        bookmarks.apply(part, pages[start:stop])
                     write(part, out("pdf", f"-{i:04}"), o)
                 progress(start_pct + (95 - start_pct) * i // len(groups))
-            return with_ocr_summary(f"已拆分为 {len(groups)} 份 PDF", counts)
+            note = f"已拆分为 {len(groups)} 份 PDF"
+            if bookmarks:
+                note += " · " + bookmarks.summary()
+            return with_ocr_summary(note, counts)
         tables = []
         seen = set()
         for i, p in enumerate(doc):
