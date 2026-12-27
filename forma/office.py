@@ -331,7 +331,7 @@ def convert(p, k, target, o, out, progress, work):
     if k == "pptx" and target == "txt":
         from .slides import extract_text
 
-        return extract_text(src, out("txt"), progress)
+        return extract_text(src, out("txt"), o, progress)
     if k in SLIDE and target in ("png", "jpg"):
         slides = render_pdf(src, work, o.get("engine", "auto"))
         return pdf.convert([slides], ["pdf"], target, o, out, progress)

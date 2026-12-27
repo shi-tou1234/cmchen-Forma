@@ -59,6 +59,7 @@ from .core import (
     size,
 )
 from .editor import Editor
+from .slideoptions import SlideOptions
 from .motion import TAP, TRAVEL, Check, Counter, Indicator, Progress, Tween, color, transition
 from .pdfoptions import SplitOptions, searchable_option
 from .pdfview import PDFView
@@ -412,6 +413,9 @@ class Convert(QWidget):
         self.password.setPlaceholderText("输入这份 PDF 的打开密码")
         self.password.setClearButtonEnabled(True)
         props.addWidget(self.password)
+        self.slides = SlideOptions()
+        self.slides.changed.connect(self.review_options)
+        props.addWidget(self.slides)
         self.split = SplitOptions(allow_manual=False)
         self.split.changed.connect(self.review_options)
         props.addWidget(self.split)
@@ -520,6 +524,7 @@ class Convert(QWidget):
         super().resizeEvent(event)
 
     def defaults(self):
+        self.slides.set_scope([], None)
         self.password.clear()
         self.name.clear()
         self.width.setValue(0)
@@ -695,6 +700,7 @@ class Convert(QWidget):
         for idx in self.table.controls:
             self.table.update_control(idx)
         if not n:
+            self.slides.set_scope([], None)
             self.password.clear()
             self.target.clear()
             self.menu_signature = None
@@ -752,6 +758,7 @@ class Convert(QWidget):
         n = len(active)
         subset = n < total
         t = self.target.currentData()
+        self.slides.set_scope(active, t)
         if self.awaiting_merge and t != "pdf":
             self.awaiting_merge = False
         self.add.setText("继续添加" if self.awaiting_merge else "添加文件")
@@ -887,6 +894,8 @@ class Convert(QWidget):
             hints.append(f"{self.width.value() or '自动'} × {self.height.value() or '自动'}")
         if not self.cut.isHidden() and self.cut.isChecked():
             hints.append("去背景")
+        if summary := self.slides.summary():
+            hints.append(summary)
         if not self.qual.isHidden() and self.quality.value() != 88:
             hints.append(f"画质 {self.quality.value()}%")
         if not self.strip.isHidden() and not self.strip.isChecked():
@@ -1010,6 +1019,8 @@ class Convert(QWidget):
                 params["pw"] = ""
             if t in PDF_EXPORTS and params["pw"]:
                 params["newpw"] = params["pw"]
+            if group[0]["kind"] == "pptx" and t == "txt":
+                params.update(self.slides.options())
             jobs.append(self.host.job(group, t, params, name, self.folder.text()))
         self.host.enqueue(jobs)
 
