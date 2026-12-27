@@ -24,7 +24,10 @@ def test_source_and_portable_readmes_share_the_package_version(tmp_path, monkeyp
     (out / "Forma.exe").write_bytes(b"sample")
     monkeypatch.setattr(assemble, "ROOT", tmp_path)
     monkeypatch.setattr(assemble, "check_layout", Mock())
+    verify = Mock()
+    monkeypatch.setattr(assemble, "check_version", verify)
     assemble.package(folder)
+    verify.assert_called_once_with(out / "Forma.exe")
     expected = readme.replace(link.encode(), f"当前版本 **{__version__}**".encode())
     source, *portable = assemble.PACKAGES
     with ZipFile(folder / source) as archive:
@@ -81,9 +84,15 @@ def test_build_version_is_a_portable_exe_resource(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows package")
-def test_empty_translation_table_is_not_a_verified_exe(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stale", [False, True])
+def test_missing_or_stale_exe_metadata_blocks_packaging(tmp_path, monkeypatch, stale):
     import check_bundle
 
-    monkeypatch.setattr(check_bundle.win32api, "GetFileVersionInfo", lambda *args: ())
-    with pytest.raises(AssertionError, match="translation"):
+    def details(path, key):
+        if key.endswith("Translation"):
+            return ((2052, 1200),) if stale else ()
+        return "Forma" if key.endswith("ProductName") else "old"
+
+    monkeypatch.setattr(check_bundle.win32api, "GetFileVersionInfo", details)
+    with pytest.raises(SystemExit, match="version"):
         check_bundle.check_version(tmp_path / "Forma.exe")
