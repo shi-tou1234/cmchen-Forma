@@ -5,8 +5,11 @@ import weakref
 
 import pytest
 from PIL import Image
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
-from forma import widgets
+from forma import ui, widgets
 from test_ui import app as app, sample_pdf, wait_for, win as win
 
 
@@ -46,6 +49,69 @@ def test_a_notice_action_can_install_another_action_without_running_twice(win):
     win.notice_action.click()
     win.activate_notice()
     assert actions == ["继续", "查看"] and not win.notice.isVisible()
+
+
+@pytest.mark.parametrize("width", [360, 1160])
+def test_read_every_import_error_inline_without_moving_the_page(win, app, monkeypatch, width):
+    dialogs = []
+    monkeypatch.setattr(ui, "warn", lambda *args: dialogs.append(args))
+    win.resize(width, 640)
+    app.processEvents()
+    before = win.stack.geometry()
+    win.nav[0].setFocus()
+    errors = [{"path": f"私人目录/第{i}份.pdf", "error": "文件内容不完整，请重新下载"} for i in range(120)]
+    errors[-1]["error"] = "请检查 <b>最后一份</b> 文件"
+    win.home.loaded({"items": errors})
+    app.processEvents()
+    assert win.nav[0].hasFocus() and win.notice_action.text() == "查看原因"
+    assert win.dismiss.isActive()
+    win.notice_action.click()
+    app.processEvents()
+    assert not dialogs and QApplication.activeModalWidget() is None
+    details = win.notice_details
+    assert details.isVisible() and details.isReadOnly() and details.hasFocus()
+    assert details.accessibleName() and win.notice_action.text() == "收起"
+    assert not win.dismiss.isActive() and details.toPlainText().endswith(errors[-1]["error"])
+    assert "私人目录" not in details.toPlainText()
+    assert "最后一份" not in win.notice_label.toolTip()
+    assert win.width() == width and win.stack.geometry() == before
+    assert before.contains(details.geometry()) and details.horizontalScrollBar().maximum() == 0
+    QTest.keyClick(details, Qt.Key_End, Qt.ControlModifier)
+    scroll = details.verticalScrollBar()
+    assert scroll.value() > 0 and details.textCursor().atEnd()
+    assert details.viewport().rect().contains(details.cursorRect().center())
+    QTest.keyClick(details, Qt.Key_Escape)
+    assert details.isHidden() and win.notice_action.hasFocus() and win.dismiss.isActive()
+    assert win.notice_action.text() == "查看原因"
+    QTest.keyClick(win.notice_action, Qt.Key_Space)
+    assert details.isVisible() and scroll.value() == 0
+    win.notice_close.click()
+    assert details.isHidden() and not details.toPlainText() and win.notice.isHidden()
+    assert win.stack.geometry() == before
+
+
+def test_new_notice_and_navigation_retire_expanded_reasons(win, app, monkeypatch):
+    monkeypatch.setattr(ui, "warn", lambda *_: pytest.fail("unexpected modal warning"))
+    win.message("未能保存", details="第一份的原因", timeout=0)
+    win.notice_action.click()
+    win.message("未能打开", details="第二份的原因", timeout=0)
+    assert win.notice_details.isHidden() and win.notice_action.text() == "查看原因"
+    win.notice_action.click()
+    assert win.notice_details.toPlainText() == "第二份的原因"
+    win.notice_action.click()
+    assert win.notice_details.isHidden() and not win.dismiss.isActive()
+    win.notice_action.click()
+    win.goto(5)
+    app.processEvents()
+    assert win.notice_details.isHidden() and not win.notice_details.toPlainText()
+    assert win.notice.isHidden() and win.status.isEnabled()
+    actions = []
+    win.message("未能保存", details="旧消息")
+    win.notice_action.click()
+    win.message("正在读取", "取消", lambda: actions.append(True), timeout=0)
+    assert win.notice_details.isHidden() and not win.notice_details.toPlainText()
+    win.notice_action.click()
+    assert actions == [True] and win.notice.isHidden()
 
 
 def observe_results(monkeypatch, view):
