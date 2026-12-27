@@ -642,8 +642,8 @@ class Convert(QWidget):
             )
             self.host.message(text, "添加到文件转换", move_to_home, timeout=0)
             return
-        if len(valid) == 1:
-            valid[0]["cover"] = data.get("previews", {}).get("cover")
+        if len(valid) == 1 and (cover := data.get("previews", {}).get("cover")):
+            valid[0] = dict(valid[0], cover=cover)
         duplicates, changes = [], []
         if not allow_duplicates:
             valid, duplicates, changes = partition(self.items, valid)
@@ -670,7 +670,9 @@ class Convert(QWidget):
             self.host.message("这些文件无法直接完成此操作，已列出可以保存的格式。")
         finish_import(self, errors, duplicates, changes)
 
-    def refresh(self, selected=(), *, updating=False):
+    def refresh(self, selected=()):
+        if self.host.notice_owner is self:
+            self.host.close_notice()
         n = len(self.items)
         if self.work.isHidden() == bool(n):
             transition(self, -6 if n else 6)
@@ -690,7 +692,7 @@ class Convert(QWidget):
         self.table.itemDelegate().labels.clear()
         if hasattr(self.table.viewport(), "_outgoing"):
             self.table.viewport()._outgoing.clear()
-        if updating:
+        if n and n == self.table.rowCount():
             transition(self.card if n == 1 else self.table.viewport(), -4)
         self.table.clearSelection()
         self.table.setRowCount(n)

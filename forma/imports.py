@@ -45,11 +45,11 @@ def finish_import(page, errors, repeated, changes):
             page.checkpoint("更新")
             for i, item in targets.items():
                 page.items[i] = item.copy()
-            page.refresh(selected, updating=True)
+            page.refresh(selected)
         if errors or repeated:
             report_import(page, errors, repeated)
         elif targets:
-            page.host.message(f"已更新 {len(targets)} 行，请核对保存选项。")
+            page.host.message(f"已更新 {len(targets)} 行，请核对保存选项。", owner=page)
         else:
             page.host.message("原来的文件已移出列表。")
 

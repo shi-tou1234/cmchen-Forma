@@ -109,3 +109,62 @@ def test_password_belongs_to_the_protected_sources_not_to_a_filename_or_output_f
     assert page.options_for_save()["pw"] == "in-common"
     page.table.selectRow(0)
     assert not page.options_for_save()["pw"]
+
+
+def test_update_follows_two_reordered_copies_and_keeps_failures_and_opt_in_duplicates(win, app):
+    win.resize(360, 630)
+    page = win.home
+    old = dict(path="私人目录/年报.pdf", kind="pdf", count=2, bytes=80, mtime=17)
+    stable = dict(old, path="私人目录/附录.pdf")
+    fresh = dict(old, count=4, bytes=100)
+    extra = dict(old, path="私人目录/参照.pdf")
+    broken = dict(path="私人目录/缺页.pdf", error="文件为空，请重新下载。")
+    page.loaded({"items": [old, stable, old.copy()]}, allow_duplicates=True)
+    page.table.selectRow(1)
+    page.target.setCurrentIndex(page.outputs.index("pdf"))
+    page.loaded({"items": [fresh, stable.copy(), extra, broken]})
+    page.move(0, 1)
+    app.processEvents()
+    assert [row["count"] for row in page.items] == [2, 2, 2, 2] and page.indices() == [0]
+    assert win.width() == 360 and "变更1" in win.notice_label.text() and "跳过2" in win.notice_label.text()
+    assert not win.dismiss.isActive() and win.notice_action.isVisible() and win.notice_extra.isVisible()
+    win.notice_action.click()
+    details = win.notice_details.toPlainText()
+    assert "年报.pdf" in details and "2 行" in details and "私人目录" not in details
+    assert "附录.pdf" in details and "重复" in details and "缺页.pdf" in details and "为空" in details
+    win.notice_extra.click()
+    assert page.items == [stable, fresh, fresh, extra]
+    assert page.items[1] is not page.items[2] and page.indices() == [0]
+    assert page.target.currentData() == "pdf" and win.notice_extra.text() == "仍然添加"
+    win.notice_extra.click()
+    assert page.items == [stable, fresh, fresh, extra, stable] and page.indices() == [0]
+    assert "缺页.pdf" in win.notice_details.reasons and "重复" not in win.notice_details.reasons
+    assert not win.notice_fn and not win.tasks.rows
+
+
+def test_removing_the_row_before_confirming_does_not_recreate_it_or_change_its_neighbour(win):
+    first = dict(path="甲.png", kind="png", bytes=10, mtime=1)
+    second = dict(first, path="乙.png")
+    page = win.home
+    page.loaded({"items": [first, second]})
+    page.loaded({"items": [dict(first, bytes=20)]})
+    page.table.selectRow(0)
+    page.remove()
+    win.notice_extra.click()
+    assert page.items == [second] and "已移出" in win.notice_label.text()
+    page.restore.click()
+    assert page.items == [first, second] and page.indices() == [0]
+
+
+def test_changing_type_recomputes_destinations_and_undo_retires_the_success_notice(win):
+    page = win.home
+    image = dict(path="清单.pdf", kind="png", bytes=80, mtime=1)
+    page.loaded({"items": [image]})
+    page.target.setCurrentIndex(page.outputs.index("ico"))
+    page.loaded({"items": [dict(image, kind="pdf", count=4, bytes=120)]})
+    win.notice_extra.click()
+    assert page.items[0]["kind"] == "pdf" and "ico" not in page.outputs
+    assert "4 页" in page.file_desc.text() and "已更新" in win.notice_label.text()
+    page.restore.click()
+    assert page.items == [image] and page.target.currentData() == "ico"
+    assert "已更新" not in win.notice_label.text()
