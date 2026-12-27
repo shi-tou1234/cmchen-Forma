@@ -752,9 +752,10 @@ class Convert(QWidget):
         self.removebtn.setVisible(bool(ids) and subset)
         self.clearbtn.setVisible(not subset)
         self.clearbtn.setText("移出文件" if total == 1 else "清空列表")
-        self.inspectbtn.setVisible(pdf or n == 1)
+        arrange = pdf or mixed or (imgs and t == "merge")
+        self.inspectbtn.setVisible(arrange or n == 1)
         self.password.setPlaceholderText("输入打开密码" if n == 1 else "输入这些 PDF 共用的密码")
-        self.inspectbtn.setText("编辑图片" if imgs else "整理 PDF 页面" if pdf else "预览文档")
+        self.inspectbtn.setText("整理 PDF 页面" if arrange else "编辑图片" if imgs else "预览文档")
         self.name.setPlaceholderText("文件名，可留空" if group or n == 1 else "统一命名，可留空")
         locked = any(i.get("locked") for i in active)
         self.password.setVisible(locked)
@@ -906,12 +907,10 @@ class Convert(QWidget):
         if not active:
             return
         item = active[0]
-        if item["kind"] in IMAGE:
+        if len(active) == 1 and item["kind"] in IMAGE:
             self.host.import_paths([item["path"]], "image")
-        elif item["kind"] == "pdf":
-            self.host.import_paths(
-                [it["path"] for it in active if it["kind"] == "pdf"], "pdf", True, self.password.text()
-            )
+        elif all(it["kind"] == "pdf" or it["kind"] in IMAGE for it in active):
+            self.host.import_paths([it["path"] for it in active], "pdf", True, self.password.text())
         else:
             preview(self, item["path"])
 
@@ -1833,7 +1832,7 @@ class Window(QMainWindow):
         filters = {
             "image": photos,
             "compress": photos,
-            "pdf": "PDF (*.pdf)",
+            "pdf": f"PDF 和图片 (*.pdf {image_types})",
             "merge": f"PDF 和图片 (*.pdf {image_types})",
             "office": office_docs,
             "doc": office_docs.replace("办公文档 (", "文档和 PDF (*.pdf "),

@@ -13,7 +13,11 @@ from . import images
 from .core import IMAGE, MAX_PAGES, TESS, check_pixels, detect, require, split_ranges
 
 
-def opened(stack, path, pw=""):
+def opened(stack, path, pw="", *, kind="pdf"):
+    if kind in IMAGE:
+        doc = stack.enter_context(fitz.open())
+        add_image(doc, path, kind, {})
+        return doc
     doc = stack.enter_context(fitz.open(path, filetype="pdf"))
     if doc.needs_pass or (doc.metadata or {}).get("encryption"):
         require(pw and doc.authenticate(pw), "PDF 需要正确的打开密码")
@@ -264,6 +268,9 @@ def convert(paths, kinds, target, o, out, progress):
         ]
         lengths = [1 if source is None else len(source) for source in inputs]
         pages = o.get("pages")
+        # Workspace photos use the same 144 dpi layout as the page preview.
+        # Changing the export resolution must not change the physical page size.
+        photo_options = {} if pages is not None else o
         if pages is None:
             require(sum(lengths) <= MAX_PAGES, "合并后超过 2000 页，请分批处理")
             pages = [[i, j, 0] for i, count in enumerate(lengths) for j in range(count)]
@@ -274,7 +281,7 @@ def convert(paths, kinds, target, o, out, progress):
         for n, (i, j, rot) in enumerate(pages):
             require(0 <= i < len(inputs) and 0 <= j < lengths[i], "页号无效，源文档可能已变更")
             if inputs[i] is None:
-                add_image(doc, paths[i], kinds[i], o)
+                add_image(doc, paths[i], kinds[i], photo_options)
             else:
                 doc.insert_pdf(inputs[i], from_page=j, to_page=j, links=False, widgets=False, final=0)
             p = doc[-1]

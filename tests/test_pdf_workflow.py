@@ -366,6 +366,85 @@ def scan_image():
         return page.get_pixmap(dpi=144).tobytes("png")
 
 
+def test_photo_and_pdf_share_page_budget_and_rotated_preview(tmp_path):
+    photo = tmp_path / "附件.png"
+    photo.write_bytes(scan_image())
+    src = document(tmp_path, "说明", ["A", "B"])
+    opts = {"view": "pdf", "remaining": 2}
+    with pytest.raises(ValueError, match="还可添加 2 页"):
+        run(dict(paths=[photo, src], target="probe", options=opts))
+    opts["remaining"] = 3
+    result = run(dict(paths=[photo, src], target="probe", options=opts))
+    assert [(i["kind"], i["count"]) for i in result["items"]] == [("png", 1), ("pdf", 2)]
+    assert set(result["previews"]) == {"0-0", "1-0", "1-1"}
+    page = run(dict(paths=[photo], target="probe", options={"view": "page", "rotation": 90}))
+    pix = fitz.Pixmap(page["previews"]["image"])
+    assert pix.width < pix.height and pix.width > 700
+
+
+def test_send_mixed_selection_to_workspace_without_a_temporary_export(win, app, tmp_path):
+    from PySide6.QtWidgets import QTableWidgetSelectionRange
+
+    src = document(tmp_path, "说明", ["A", "B"])
+    photo = tmp_path / "扫描.png"
+    photo.write_bytes(scan_image())
+    unused = document(tmp_path, "未选中", ["C"])
+    home = win.home
+    win.dispatch([str(photo), str(src), str(unused)], "convert")
+    home.table.setRangeSelected(QTableWidgetSelectionRange(0, 0, 1, 3), True)
+    assert home.inspectbtn.isVisible() and "整理 PDF" in home.inspectbtn.text()
+    home.inspectbtn.click()
+    wait_for(app, lambda: win.reader is None)
+    assert win.stack.currentWidget() == win.pdf
+    assert win.pdf.paths == [str(photo), str(src)] and win.pdf.pages.count() == 3
+    assert not win.tasks.rows and len(home.items) == 3
+
+
+def test_insert_photo_between_pdf_pages_then_split_in_the_workspace(win, app, tmp_path):
+    src = document(tmp_path, "说明", ["First", "Last"])
+    photo = tmp_path / "扫描.png"
+    original = scan_image()
+    photo.write_bytes(original)
+    win.dispatch([str(src)], "pdf")
+    win.import_paths([str(photo)], "pdf")
+    wait_for(app, lambda: win.reader is None)
+    view = win.pdf
+    view.pages.setCurrentRow(2)
+    view.up.click()
+    view.undo_btn.click()
+    assert view.pages.currentRow() == 2
+    view.redo_btn.click()
+    assert view.pages.currentRow() == 1
+    view.searchable.setChecked(True)
+    view.target.setCurrentIndex(PDFOUT.index("split"))
+    view.split.every.setValue(2)
+    view.folder.setText(str(tmp_path))
+    first, second = saved_files(win, app, view.save_btn)
+    with fitz.open(first) as doc:
+        assert len(doc) == 2 and doc[0].get_text().strip() == "First"
+        assert doc[1].search_for("2026") and doc[1].rect == fitz.Rect(0, 0, 355, 260)
+    with fitz.open(second) as doc:
+        assert len(doc) == 1 and doc[0].get_text().strip() == "Last"
+    assert photo.read_bytes() == original
+
+
+def test_photo_only_selection_uses_the_workspace_rotation_and_output_resolution(win, app, tmp_path):
+    photo = tmp_path / "横向.png"
+    photo.write_bytes(scan_image())
+    src = document(tmp_path, "其他", ["A"])
+    win.dispatch([str(photo), str(src)], "pdf")
+    view = win.pdf
+    view.folder.setText(str(tmp_path))
+    view.rotatebtn.click()
+    view.only.click()
+    view.target.setCurrentIndex(PDFOUT.index("png"))
+    view.dpi.setValue(72)
+    src.rename(tmp_path / "已移走.pdf")
+    (image,) = saved_files(win, app, view.save_btn)
+    pix = fitz.Pixmap(str(image))
+    assert (pix.width, pix.height) == (260, 355)
+
+
 def test_merge_mixed_files_in_order_without_flattening_existing_pages(tmp_path):
     photo = tmp_path / "扫描.png"
     photo.write_bytes(scan_image())
