@@ -528,6 +528,14 @@ def preview_images(parent, data=None, *, series=()):
     dialog.deleteLater()
 
 
+def preview_text(parent, series):
+    from .textpreview import TextPreview
+
+    dialog = TextPreview(parent, series)
+    dialog.exec()
+    dialog.deleteLater()
+
+
 def preview_csv(parent, series):
     from .csvpreview import CSVPreview
 
@@ -538,11 +546,14 @@ def preview_csv(parent, series):
 
 def preview(parent, path, pw="", *, series=()):
     from .core import IMAGE
+    from .textreader import text_kind
 
     if Path(path).suffix.lower() == ".zip":
         return open_folder(path)
     if not series and Path(path).suffix.lower() == ".csv":
         return preview_csv(parent, [path])
+    if not series and text_kind(Path(path)):
+        return preview_text(parent, [path])
     data = probe(
         parent, [path], "preview", pw=pw, pdf_only=bool(series),
         include_bookmarks=True, engine=getattr(parent.window(), "engine", "auto"),

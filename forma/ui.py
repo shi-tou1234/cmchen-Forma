@@ -80,6 +80,7 @@ from .widgets import (
     preview,
     preview_csv,
     preview_images,
+    preview_text,
     probe,
     row,
     scroll,
@@ -1337,6 +1338,8 @@ class Tasks(QWidget):
         return next((self.rows[i] for i in self.selected() if self.rows[i].get("paths")), None)
 
     def show_result(self):
+        from .textreader import text_kind
+
         r = self.chosen()
         if not r:
             return
@@ -1344,6 +1347,8 @@ class Tasks(QWidget):
         path = paths[0]
         if all(p.lower().endswith(".csv") for p in paths):
             return preview_csv(self, paths)
+        if all(text_kind(Path(p)) for p in paths):
+            return preview_text(self, paths)
         if len(paths) > 1 and all(p.lower().endswith((".png", ".jpg", ".jpeg", ".webp")) for p in paths):
             return preview_images(self, series=paths)
         series = paths if r.get("split") else ()
