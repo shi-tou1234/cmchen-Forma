@@ -286,6 +286,8 @@ def test_preview_needs_explicit_reload_after_replacement_with_matching_mtime(win
     def inspect(dialog):
         wait_for(app, lambda: completed(dialog))
         replace_preserving_time(path, new)
+        QTest.keyClick(dialog, Qt.Key_F5)
+        assert completed(dialog) and str(path) in dialog.versions
         if suffix == "csv":
             dialog.separator.setCurrentIndex(1)
         else:
@@ -408,6 +410,8 @@ def test_same_size_image_replacement_stays_hidden_until_explicit_reload(win, app
     def inspect(dialog):
         wait_for(app, dialog.sheet.isVisible)
         assert dialog.sheet.page.toImage().pixelColor(1, 1).name() == "#0000ff"
+        QTest.keyClick(dialog, Qt.Key_F5)
+        assert completed(dialog) and str(first) in dialog.versions
         dialog.next.click()
         wait_for(app, dialog.sheet.isVisible)
         replace_preserving_time(first, other.read_bytes())

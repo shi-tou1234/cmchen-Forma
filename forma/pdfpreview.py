@@ -115,15 +115,12 @@ class PDFPreview(ResultPreview):
         self.password.setPlaceholderText("输入打开密码")
         self.password.setMinimumWidth(224)
         feedback.addWidget(self.password, 0, Qt.AlignCenter)
-        self.retry = btn("重新读取", self.reload, "primary")
+        self.setup_retry(feedback, "PDF", "primary")
         self.retry.setMinimumWidth(122)
         self.password.textChanged.connect(lambda text: self.retry.setEnabled(bool(text)))
         self.password.returnPressed.connect(self.retry.click)
-        self.retry.setToolTip("F5 读取原路径当前的 PDF")
-        feedback.addWidget(self.retry, 0, Qt.AlignCenter)
         feedback.addStretch()
         layout.addWidget(self.feedback)
-        QShortcut(QKeySequence("F5"), self.retry, activated=self.retry.click)
         self.zoom, self.fit = preview_zoom(self.sheet, "页面")
         folder = btn("打开所在目录", lambda: open_folder(self.path), "link")
         layout.addWidget(row(self.zoom, None, folder))
@@ -221,13 +218,9 @@ class PDFPreview(ResultPreview):
         self.setWindowTitle("结果预览  ·  " + Path(self.path).name)
         self.open_file()
 
-    def reload(self):
-        # Only an explicit retry may accept replacement contents.
-        if not self.failed:
-            return
+    def reopen(self):
         if not self.password.isHidden():
             self.file_pw = self.password.text()
-        self.versions.pop(self.path, None)
         self.open_file()
 
     def reset_file(self):
@@ -346,9 +339,7 @@ class PDFPreview(ResultPreview):
         self.navigation()
         title = f"第 {self.files.currentIndex() + 1} 份" if self.series else "这份 PDF"
         self.problem.setText(title + "暂时无法预览")
-        if "已变更" in message:
-            message = "PDF 已变更。重新读取将显示原位置的新文件。"
-        elif "已移动或不存在" in message:
+        if "已移动或不存在" in message:
             message = "PDF 已移动或不存在。移回原位置后可重新读取。"
         elif locked:
             message = "请输入正确的打开密码，按回车重试。"

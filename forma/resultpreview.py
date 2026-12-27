@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import QComboBox, QDialog, QPushButton, QScrollArea
 
@@ -52,6 +53,23 @@ class PreviewDialog(PreviewReader, QDialog):
             self.files.setToolTip(name)
             self.previous.setEnabled(number > 1)
             self.next.setEnabled(number < len(self.series))
+
+    def setup_retry(self, layout, kind, style=""):
+        self.retry = btn("重新读取", self.reload, style)
+        gap = " " if kind.isascii() else ""
+        self.retry.setToolTip(f"F5 读取原位置当前的{gap}{kind}")
+        self.changed_message = f"{kind}{gap}已变更。重新读取将显示原位置的新文件。"
+        layout.addWidget(self.retry, 0, Qt.AlignCenter)
+        QShortcut(QKeySequence("F5"), self.retry, activated=self.retry.click)
+
+    def load_error(self, message):
+        super().load_error(self.changed_message if "已变更" in message else message)
+
+    def reload(self):
+        # Only a visible, enabled retry may accept a replacement file.
+        if self.retry.isVisible() and self.retry.isEnabled():
+            self.versions.pop(self.path, None)
+            self.reopen()
 
     def setup_navigation(self, position, *, file_keys=False):
         # Return commits the position without clicking a dialog button.

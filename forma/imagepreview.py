@@ -1,7 +1,6 @@
 """Read-only, size-bounded preview of a saved image."""
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QWidget
 
 from .core import size
@@ -25,27 +24,24 @@ class ImagePreview(ResultPreview):
         message.addWidget(self.problem)
         self.status = lbl("", "muted", True)
         message.addWidget(self.status)
-        self.retry = btn("重新读取", self.reload)
-        self.retry.setToolTip("F5 读取原路径当前的图片")
-        message.addWidget(self.retry, 0, Qt.AlignCenter)
+        self.setup_retry(message, "图片")
         message.addStretch()
         layout.addWidget(self.feedback)
         self.zoom, self.fit = preview_zoom(self.sheet, "图片")
         self.folder = btn("打开所在目录", lambda: open_folder(self.path), "link")
         layout.addWidget(row(self.zoom, None, self.folder))
-        QShortcut(QKeySequence("F5"), self.retry, activated=self.retry.click)
         self.setup_navigation(self.position)
         self.select_file(1)
         if data:
             self.display(data)
         else:
-            self.read_image()
+            self.reopen()
 
     def change(self, number):
         self.select_file(number)
-        self.read_image()
+        self.reopen()
 
-    def read_image(self):
+    def reopen(self):
         self.set_feedback(loading=True)
         name = f"第 {self.position.value()} 张图片" if self.position else "图片"
         self.status.setText(f"正在读取{name}…")
@@ -65,14 +61,7 @@ class ImagePreview(ResultPreview):
         self.problem.setText(
             f"第 {self.position.value()} 张暂时无法预览" if self.position else "暂时无法预览这张图片"
         )
-        if "已变更" in message:
-            message = "图片已变更。重新读取将显示原位置的新文件。"
         super().load_error(message)
-
-    def reload(self):
-        # A replacement must not silently take the place of a viewed result.
-        self.versions.pop(self.path, None)
-        self.read_image()
 
     def preview_options(self):
         return dict(image_only=True)

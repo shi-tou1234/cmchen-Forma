@@ -1,7 +1,6 @@
 """Inspect published CSV files without running a spreadsheet application."""
 
 from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QComboBox, QPlainTextEdit, QWidget
 
 from .resultpreview import PreviewDialog
@@ -43,14 +42,11 @@ class CSVPreview(PreviewDialog):
         message.addWidget(self.problem)
         self.status = lbl("", "muted", True)
         message.addWidget(self.status)
-        self.retry = btn("重新读取", self.reload)
-        self.retry.setToolTip("F5 读取原路径当前的 CSV")
-        message.addWidget(self.retry, 0, Qt.AlignCenter)
+        self.setup_retry(message, "CSV")
         message.addStretch()
         layout.addWidget(self.feedback)
         self.folder = btn("打开所在目录", lambda: open_folder(self.path), "link")
         layout.addWidget(row(None, self.folder))
-        QShortcut(QKeySequence("F5"), self.retry, activated=self.retry.click)
         self.setup_navigation(self.position, file_keys=True)
         self.change(1)
 
@@ -58,13 +54,13 @@ class CSVPreview(PreviewDialog):
         self.select_file(number)
         with QSignalBlocker(self.separator):
             self.separator.setCurrentIndex(self.choices.get(self.path, 0))
-        self.request()
+        self.reopen()
 
     def choose(self, index):
         self.choices[self.path] = index
-        self.request()
+        self.reopen()
 
-    def request(self):
+    def reopen(self):
         self.grid.clear_grid()
         self.grid.hide()
         self.raw.clear()
@@ -89,14 +85,8 @@ class CSVPreview(PreviewDialog):
         label = f"第 {self.position.value()} 份" if self.position else "CSV "
         self.problem.setText(label + "暂时无法预览")
         self.problem.show()
-        if "已变更" in message:
-            message = "CSV 已变更。重新读取将显示原位置的新文件。"
         super().load_error(message)
         self.retry.show()
-
-    def reload(self):
-        self.versions.pop(self.path, None)
-        self.request()
 
     def display(self, result):
         item = result["items"][0]

@@ -74,9 +74,7 @@ class TextPreview(PreviewDialog):
         message.addWidget(self.problem)
         self.status = lbl("", "muted", True)
         message.addWidget(self.status)
-        self.retry = btn("重新读取", self.reload, "primary")
-        self.retry.setToolTip("F5 读取原位置当前的文本")
-        message.addWidget(self.retry, 0, Qt.AlignCenter)
+        self.setup_retry(message, "文本", "primary")
         message.addStretch()
         layout.addWidget(self.feedback)
         self.folder = btn("打开所在目录", lambda: open_folder(self.path), "link")
@@ -84,7 +82,6 @@ class TextPreview(PreviewDialog):
         QShortcut(QKeySequence("Ctrl+F"), self.query, activated=lambda: focus_input(self.query))
         QShortcut(QKeySequence("F3"), self.next_match, activated=self.next_match.click)
         QShortcut(QKeySequence("Shift+F3"), self.previous_match, activated=self.previous_match.click)
-        QShortcut(QKeySequence("F5"), self.retry, activated=self.retry.click)
         self.setup_navigation(self.part, file_keys=True)
         self.change(0)
 
@@ -164,12 +161,9 @@ class TextPreview(PreviewDialog):
     def load_error(self, message):
         self.navigation(1, 1)
         self.set_feedback(True)
-        if "已变更" in message:
-            message = "文本已变更。重新读取将显示原位置的新文件。"
         super().load_error(message)
 
-    def reload(self):
-        self.versions.pop(self.path, None)
+    def reopen(self):
         self.change(self.files.currentIndex() if self.files else 0)
 
     def display(self, result):
