@@ -127,7 +127,8 @@ def test_csv_preview_refuses_missing_replaced_or_modified_files(tmp_path):
         execute(dict(job, mtimes=[0]), tmp_path)
 
 
-def test_csv_replaced_during_read_discards_old_cells_even_with_same_mtime(tmp_path, monkeypatch):
+@pytest.mark.parametrize("swap", [False, True])
+def test_csv_replaced_during_read_discards_old_cells_even_with_same_mtime(tmp_path, monkeypatch, swap):
     import os
 
     from forma import sheets
@@ -139,8 +140,11 @@ def test_csv_replaced_during_read_discards_old_cells_even_with_same_mtime(tmp_pa
 
     def replace(path, delimiter):
         item = read(path, delimiter)
-        path.write_bytes(b"item,id\nB,22")
-        os.utime(path, ns=(previous, previous))
+        new = path.with_name("替换.csv") if swap else path
+        new.write_bytes(b"item,id\nB,2" if swap else b"item,id\nB,22")
+        os.utime(new, ns=(previous, previous))
+        if swap:
+            new.replace(path)
         return item
 
     monkeypatch.setattr(sheets, "read_csv_result", replace)

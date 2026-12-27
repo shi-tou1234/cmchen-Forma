@@ -191,8 +191,8 @@ def test_worker_reports_project_damage_instead_of_an_office_or_zip_error(tmp_pat
     assert path.read_bytes() == original and list(tmp_path.iterdir()) == [path]
 
 
-@pytest.mark.parametrize("moved", [True, False])
-def test_changed_project_is_not_returned_even_if_pixels_finished_loading(tmp_path, monkeypatch, moved):
+@pytest.mark.parametrize("change_type", ["move", "resize", "swap"])
+def test_changed_project_is_not_returned_even_if_pixels_finished_loading(tmp_path, monkeypatch, change_type):
     import os
 
     from forma import project
@@ -206,8 +206,14 @@ def test_changed_project_is_not_returned_even_if_pixels_finished_loading(tmp_pat
 
     def change(source, dest, progress):
         result = original(source, dest, progress)
-        if moved:
+        if change_type == "move":
             path.rename(tmp_path / "其他.forma")
+        elif change_type == "swap":
+            new = tmp_path / "替换.forma"
+            make_archive(new, manifest(), [(f"layers/{n:02}.rgba", b"B" * 24) for n in range(3)])
+            assert new.stat().st_size == path.stat().st_size
+            os.utime(new, ns=(modified, modified))
+            new.replace(path)
         else:
             path.write_bytes(b"replaced")
             os.utime(path, ns=(modified, modified))
