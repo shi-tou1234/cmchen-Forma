@@ -1,6 +1,9 @@
 """Only ship Forma's own inputs from a checkout or an unpacked source ZIP."""
 
+import subprocess
 from zipfile import ZipFile
+
+import pytest
 
 from tools import assemble
 
@@ -51,3 +54,50 @@ def test_unpacked_project_omits_unrelated_files_from_all_three_archives(tmp_path
     assert all((root / path).read_bytes() == b"unrelated" for path in private)
     assert not (out / "docs/报价草稿.docx").exists()
     assert not (out / "docs/images/记录.tmp").exists()
+
+
+@pytest.mark.parametrize("worktree", [False, True])
+def test_checkout_omits_same_extension_drafts_even_in_linked_worktrees(tmp_path, monkeypatch, worktree):
+    root, out = staging(tmp_path, monkeypatch)
+    if worktree:
+        (root / ".git").write_text("gitdir: example")
+    else:
+        (root / ".git").mkdir()
+    tracked = ["README.md", "LICENSE", "main.py", "docs/使用 说明.md", "docs/images/示例.png"]
+    add_files(root, tracked[2:], b"published")
+    drafts = ["tools/local.py", "docs/未发布.md", "docs/images/draft.png", "assets/test.svg"]
+    add_files(root, drafts, b"draft")
+
+    def listed(command, **kwargs):
+        assert command[0] == "git" and "HEAD" in command and "-z" in command
+        assert kwargs["cwd"] == root and kwargs["stdin"] == subprocess.DEVNULL
+        return ("\0".join(tracked) + "\0").encode()
+
+    monkeypatch.setattr(subprocess, "check_output", listed)
+    assemble.package(out.parent)
+    for name in assemble.PACKAGES:
+        with ZipFile(out.parent / name) as bundle:
+            assert all(bundle.read(path) != b"draft" for path in bundle.namelist())
+            assert any(path.endswith("/docs/使用 说明.md") for path in bundle.namelist())
+            if name == "Forma-source.zip":
+                assert set(bundle.namelist()) == {"Forma-src/" + path for path in tracked}
+    assert all((root / draft).read_bytes() == b"draft" for draft in drafts)
+
+
+@pytest.mark.parametrize("result", [None, b"", b"README.md\0LICENSE\0missing.py\0", b"../outside\0"])
+def test_broken_checkout_never_falls_back_to_copying_untracked_files(tmp_path, monkeypatch, result):
+    root, out = staging(tmp_path, monkeypatch)
+    (root / ".git").mkdir()
+    add_files(root, ["docs/未发布.md"], b"private")
+    (tmp_path / "outside").write_bytes(b"other")
+
+    def broken(*args, **kwargs):
+        if result is None:
+            raise FileNotFoundError("git")
+        return result
+
+    monkeypatch.setattr(subprocess, "check_output", broken)
+    with pytest.raises((ValueError, SystemExit), match="Git|project file"):
+        assemble.package(out.parent)
+    assert list(out.parent.iterdir()) == [out] and list(out.iterdir()) == [out / "Forma.exe"]
+    assert (tmp_path / "outside").read_bytes() == b"other"
