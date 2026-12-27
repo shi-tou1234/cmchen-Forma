@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import batch
+from . import __version__, batch
 from .core import (
     COM_APPS,
     DATA,
@@ -1689,7 +1689,7 @@ class Window(QMainWindow):
         )
         fold(r, "更多设置与快捷键", other)
         lay.addWidget(card)
-        lay.addWidget(lbl("Forma 1.1   ·   只在本机处理文件，不会覆盖原件。", "muted"))
+        lay.addWidget(lbl(f"Forma {__version__}   ·   只在本机处理文件，不会覆盖原件。", "muted"))
         lay.addStretch()
         return scroll(page)
 
@@ -2244,6 +2244,7 @@ class Window(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Forma")
+    app.setApplicationVersion(__version__)
     app.setStyle("Fusion")
     win = Window()
     win.show()

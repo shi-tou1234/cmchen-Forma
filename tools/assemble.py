@@ -119,9 +119,34 @@ def source_files():
             yield p, "Forma-src/" + p.name
 
 
+def check_version(exe):
+    """Read the Windows resource without starting the program."""
+    import win32api
+
+    from forma import __version__
+
+    expected = {"ProductName": "Forma", "ProductVersion": __version__, "FileVersion": __version__}
+    path = str(exe)
+    try:
+        translations = win32api.GetFileVersionInfo(path, r"\VarFileInfo\Translation")
+        if not translations:
+            raise SystemExit("Missing EXE version translation table. Rebuild Forma.")
+        for language, page in translations:
+            key = rf"\StringFileInfo\{language:04x}{page:04x}"
+            for name, value in expected.items():
+                if win32api.GetFileVersionInfo(path, key + "\\" + name) != value:
+                    raise SystemExit(f"EXE version mismatch for {name}. Rebuild Forma {__version__}.")
+    except win32api.error as error:
+        raise SystemExit("Unable to read EXE version. Rebuild Forma.") from error
+    print("Version OK", __version__, flush=True)
+
+
 def package(folder):
+    from forma import __version__
+
     out = folder / "Forma"
     check_layout(out, "full")
+    check_version(out / "Forma.exe")
     destinations = [folder / name for name in (*PACKAGES, "SHA256SUMS.txt")]
     extras = ("docs", "README.md", "LICENSE")
     for path in [*destinations, *(out / name for name in extras)]:
@@ -133,8 +158,13 @@ def package(folder):
         stage = Path(temp)
         docs = stage / "Forma"
         shutil.copytree(ROOT / "docs", docs / "docs")
-        for name in extras[1:]:
-            shutil.copyfile(ROOT / name, docs / name)
+        shutil.copyfile(ROOT / "LICENSE", docs / "LICENSE")
+        # The portable ZIPs do not include Python source. Keep the source README untouched.
+        link = "[查看当前版本](forma/__init__.py)".encode()
+        readme = (ROOT / "README.md").read_bytes()
+        if readme.count(link) != 1:
+            raise ValueError("README.md must link to the Forma version exactly once")
+        (docs / "README.md").write_bytes(readme.replace(link, f"当前版本 **{__version__}**".encode()))
 
         def files(office):
             yield out / "Forma.exe", "Forma/Forma.exe"
@@ -182,4 +212,5 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT))
     main()

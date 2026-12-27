@@ -39,11 +39,41 @@ def build_icon():
     return path
 
 
+def build_version(folder):
+    """Write the same version to the numeric and translated Windows file properties."""
+    from PyInstaller.utils.win32 import versioninfo as vi
+
+    from forma import __version__
+
+    parts = tuple(map(int, __version__.split(".")))
+    if len(parts) > 4 or any(not 0 <= part <= 65535 for part in parts):
+        raise ValueError("Windows file versions allow up to four unsigned 16-bit numbers")
+    numbers = parts + (0,) * (4 - len(parts))
+    fields = [
+        vi.StringStruct("ProductName", "Forma"),
+        vi.StringStruct("FileDescription", "Forma 文件处理"),
+        vi.StringStruct("OriginalFilename", "Forma.exe"),
+        vi.StringStruct("ProductVersion", __version__),
+        vi.StringStruct("FileVersion", __version__),
+    ]
+    language, codepage = 0x0804, 1200  # Simplified Chinese, Unicode
+    table = vi.StringTable(f"{language:04x}{codepage:04x}", fields)
+    translation = vi.VarStruct("Translation", [language, codepage])
+    info = vi.VSVersionInfo(
+        vi.FixedFileInfo(filevers=numbers, prodvers=numbers),
+        [vi.StringFileInfo([table]), vi.VarFileInfo([translation])],
+    )
+    path = folder / "forma-version.txt"
+    path.write_text(str(info), encoding="utf-8")
+    return path
+
+
 def build(dest):
     dest = Path(dest).resolve()
     if (dest / "Forma").exists():
         raise SystemExit("Output already exists. Choose a new folder.")
-    (ROOT / "build").mkdir(exist_ok=True)
+    work = ROOT / "build/freeze"
+    work.mkdir(parents=True, exist_ok=True)
     cmd = [
         sys.executable,
         "-m",
@@ -54,13 +84,15 @@ def build(dest):
         "--distpath",
         str(dest),
         "--workpath",
-        "build/freeze",
+        str(work),
         "--specpath",
         "build",
         "--name",
         "Forma",
         "--icon",
         str(build_icon()),
+        "--version-file",
+        str(build_version(work)),
         "--add-data",
         str(ROOT / "assets") + ":assets",
         "--collect-data",
@@ -93,4 +125,5 @@ def build(dest):
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT))
     build(sys.argv[1] if len(sys.argv) > 1 else "dist")

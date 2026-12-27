@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_engine import make_dng
 
 from forma.jobs import run
-from tools.assemble import check_layout
+from tools.assemble import check_layout, check_version
 from tools.build_app import ROOT, icon_frames
 
 
@@ -357,6 +357,7 @@ def main(argv=None):
     if args.variant:
         check_layout(exe.parent, args.variant)
     check_icon(exe)
+    check_version(exe)
     if not args.workers_only:
         desktop(exe)
     with tempfile.TemporaryDirectory(prefix="QA-中文 ") as tmp:

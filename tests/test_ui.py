@@ -68,6 +68,16 @@ def wait_for(app, predicate, limit=40):
     app.processEvents()
 
 
+def test_settings_show_the_current_package_version(win):
+    from PySide6.QtWidgets import QLabel
+
+    from forma import __version__
+
+    win.goto(5)
+    text = [label.text() for label in win.prefs.findChildren(QLabel)]
+    assert any(s.startswith(f"Forma {__version__} ") and "不会覆盖原件" in s for s in text)
+
+
 def test_editor(win, tmp_path, app, monkeypatch):
     p = tmp_path / "白 底.png"
     Image.new("RGB", (500, 400), "white").save(p)
