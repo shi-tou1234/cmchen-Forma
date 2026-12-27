@@ -47,60 +47,98 @@ def markdown_text(value):
     return text.replace("\n", "<br>")
 
 
-def write_shapes(text, shapes, markdown):
+def shape_text(shapes, markdown):
     for shape in slide_shapes(shapes):
         if shape.has_text_frame:
             value = shape.text
             if not markdown:
-                print(plain_text(value), file=text)
+                yield plain_text(value) + "\n"
             elif value.strip():
-                print(markdown_text(value), file=text, end="\n\n")
+                yield markdown_text(value) + "\n\n"
         elif shape.has_table:
             for index, row in enumerate(shape.table.rows):
                 if markdown:
-                    print("| " + " | ".join(markdown_text(c.text) for c in row.cells) + " |", file=text)
+                    yield "| " + " | ".join(markdown_text(c.text) for c in row.cells) + " |\n"
                     if index == 0:
-                        print("|" + " --- |" * len(row.cells), file=text)
+                        yield "|" + " --- |" * len(row.cells) + "\n"
                 else:
-                    print("\t".join(plain_text(c.text) for c in row.cells), file=text)
+                    yield "\t".join(plain_text(c.text) for c in row.cells) + "\n"
             if markdown:
-                print(file=text)
+                yield "\n"
+
+
+class SlideText:
+    """Map original page numbers once. Only read text from requested slides."""
+
+    def __init__(self, source, target, options):
+        from pptx import Presentation
+
+        self.notes = options.get("speaker_notes", False)
+        self.hidden = options.get("hidden_slides", False)
+        require(type(self.notes) is bool and type(self.hidden) is bool, "请重新选择 PPTX 提取范围。")
+        require(target in ("txt", "md"), "提取格式应为 TXT 或 Markdown。")
+        self.markdown = target == "md"
+        slides = Presentation(source).slides
+        self.count = len(slides)
+        require(self.count, "演示文稿中没有幻灯片。")
+        self.hidden_count = 0
+        self.pages = {}
+        for number, slide in enumerate(slides, 1):
+            is_hidden = slide._element.get("show", "1").lower() not in ("1", "true", "on")
+            if is_hidden:
+                self.hidden_count += 1
+                if not self.hidden:
+                    continue
+            self.pages[number] = slide, is_hidden
+        require(self.pages, "所有幻灯片都已隐藏。需要提取时，请勾选「包含隐藏页」。")
+
+    def note(self, number):
+        return speaker_notes(self.pages[number][0]) if self.notes else ""
+
+    def chunks(self, number, body):
+        slide, is_hidden = self.pages[number]
+        heading = f"第 {number} 页" + ("（隐藏页）" if is_hidden else "")
+        yield f"# {heading}\n\n" if self.markdown else heading + "\n"
+        yield from shape_text(slide.shapes, self.markdown)
+        if body:
+            if self.markdown:
+                yield "## 演讲者备注\n\n" + markdown_text(body) + "\n\n"
+            else:
+                yield "演讲者备注\n" + body + "\n"
+
+    def sample(self, number):
+        require(type(number) is int and 1 <= number <= self.count, "原稿页码超出范围。")
+        pages = list(self.pages)
+        # If the user just excluded the current hidden slide, advance to the
+        # next included slide or stay at the end of the document.
+        number = next((n for n in pages if n >= number), pages[-1])
+        parts = []
+        remaining = 30_000
+        for chunk in self.chunks(number, self.note(number)):
+            parts.append(chunk[:remaining])
+            remaining -= len(chunk)
+            if remaining < 0:
+                break
+        return dict(
+            text="".join(parts), shortened=remaining < 0, number=number,
+            pages=pages, hidden_count=self.hidden_count,
+        )
 
 
 def extract_text(source, output, target, options, progress):
-    from pptx import Presentation
-
-    notes = options.get("speaker_notes", False)
-    hidden = options.get("hidden_slides", False)
-    require(type(notes) is bool and type(hidden) is bool, "请重新选择 PPTX 提取范围。")
-    slides = Presentation(source).slides
-    count = len(slides)
-    require(count, "演示文稿中没有幻灯片。")
-    markdown = target == "md"
-    hidden_count = note_count = 0
+    deck = SlideText(source, target, options)
+    included = len(deck.pages)
+    note_count = 0
     with output.open("w", encoding="utf-8") as text:
-        for i, slide in enumerate(slides, 1):
-            is_hidden = slide._element.get("show", "1").lower() not in ("1", "true", "on")
-            if is_hidden:
-                hidden_count += 1
-                if not hidden:
-                    continue
-            heading = f"第 {i} 页" + ("（隐藏页）" if is_hidden else "")
-            print(f"# {heading}\n" if markdown else heading, file=text)
-            write_shapes(text, slide.shapes, markdown)
-            if notes and (body := speaker_notes(slide)):
-                if markdown:
-                    print("## 演讲者备注\n\n" + markdown_text(body), file=text, end="\n\n")
-                else:
-                    print("演讲者备注", body, sep="\n", file=text)
-                note_count += 1
-            progress(25 + i * 70 // count)
-    included = count if hidden else count - hidden_count
-    require(included, "所有幻灯片都已隐藏。需要提取时，请勾选「包含隐藏页」。")
+        for i, number in enumerate(deck.pages, 1):
+            body = deck.note(number)
+            note_count += bool(body)
+            text.writelines(deck.chunks(number, body))
+            progress(25 + i * 70 // included)
     summary = [f"已提取 {included} 页的文本框和表格，含组合形状，不含图片"]
-    if markdown:
+    if deck.markdown:
         summary.append("Markdown 表格首行用作表头")
-    if hidden_count:
-        summary.append(f"{'包含' if hidden else '跳过'} {hidden_count} 张隐藏页")
-    summary.append(f"含 {note_count} 页演讲者备注" if notes else "未提取演讲者备注")
+    if deck.hidden_count:
+        summary.append(f"{'包含' if deck.hidden else '跳过'} {deck.hidden_count} 张隐藏页")
+    summary.append(f"含 {note_count} 页演讲者备注" if deck.notes else "未提取演讲者备注")
     return "，".join(summary)

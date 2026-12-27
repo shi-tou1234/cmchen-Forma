@@ -93,7 +93,7 @@ def probe(paths, opts, work, progress):
     if mode == "pdf":
         return pdf_thumbnails(paths, opts, work, progress)
     cover = not mode and opts.get("cover") and len(paths) == 1
-    if mode and mode != "sheet":
+    if mode and mode not in ("sheet", "slide"):
         from . import images, pdf
     for i, path in enumerate(paths):
         progress(int(i / len(paths) * 90))
@@ -141,6 +141,12 @@ def probe(paths, opts, work, progress):
 
                 require(k == "xlsx", "工作表预览只支持 XLSX 文件。")
                 item["sample"] = preview_sheet(path, opts.get("sheet", 1))
+            elif mode == "slide":
+                from .slides import SlideText
+
+                require(k == "pptx", "提取文字预览只支持 PPTX 文件。")
+                deck = SlideText(path, opts.get("format", "txt"), opts)
+                item["sample"] = deck.sample(opts.get("number", 1))
             elif mode == "compare" and k in IMAGE:
                 fmt = opts["format"]
                 require(fmt in ("jpg", "webp", "avif", "heic", "heif"), "此格式不支持压缩对比")

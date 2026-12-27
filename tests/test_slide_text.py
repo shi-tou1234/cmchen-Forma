@@ -288,3 +288,66 @@ def test_slide_markdown_keeps_leading_equals_indents_and_fences_as_text(tmp_path
     assert [p.text for p in soup.find_all("p")] == values
     assert not soup.find(["pre", "code"])
     assert "\n-12.50\n" in output.read_text(encoding="utf-8")
+
+
+def preview_job(src, number=1, fmt="txt", **opts):
+    return dict(paths=[src], target="probe", options=dict(view="slide", number=number, format=fmt, **opts))
+
+
+@pytest.mark.parametrize("fmt", ["txt", "md"])
+@pytest.mark.parametrize("notes,hidden", [(False, False), (True, False), (True, True)])
+def test_preview_samples_only_one_selected_slide_and_matches_the_export(tmp_path, fmt, notes, hidden):
+    src = with_notes(tmp_path)
+    original = src.read_bytes()
+    opts = dict(speaker_notes=notes, hidden_slides=hidden)
+    exported = execute(job(src, fmt, **opts), tmp_path)
+    text = (tmp_path / exported["files"][0][0]).read_text(encoding="utf-8")
+    assert "sample" not in execute(dict(paths=[src], target="probe"), tmp_path)["items"][0]
+    pages = [1, 2, 3] if hidden else [1, 3]
+    parts = []
+    for page in pages:
+        item = execute(preview_job(src, page, fmt, **opts), tmp_path)["items"][0]
+        data = item["sample"]
+        assert data["pages"] == pages and data["number"] == page and data["hidden_count"] == 1
+        assert not data["shortened"] and data["text"].count("正文内容") == 1
+        assert ("讲稿" in data["text"]) is (notes and page != 3)
+        parts.append(data["text"])
+    assert "".join(parts) == text
+    if not hidden:
+        skipped = execute(preview_job(src, 2, fmt, **opts), tmp_path)["items"][0]["sample"]
+        assert skipped["number"] == 3 and "正文内容2" not in str(skipped) and "讲稿2" not in str(skipped)
+    assert src.read_bytes() == original
+
+
+def test_slide_sample_is_bounded_and_does_not_use_a_renderer(tmp_path, monkeypatch):
+    deck = Presentation()
+    first = deck.slides.add_slide(deck.slide_layouts[6])
+    text_box(first.shapes, "目录" * 20_000)
+    text_box(first.shapes, "结尾")
+    text_box(deck.slides.add_slide(deck.slide_layouts[6]).shapes, "其他页面")
+    src = tmp_path / "长文稿.pptx"
+    deck.save(src)
+    monkeypatch.setattr(office, "render_pdf", lambda *_: pytest.fail("no layout engine"))
+    data = run(preview_job(src))
+    sample = data["items"][0]["sample"]
+    assert len(sample["text"]) == 30_000 and sample["shortened"]
+    assert "结尾" not in str(data) and "其他页面" not in str(data)
+    assert not data["previews"] and not list(tmp_path.glob("*.txt"))
+    exported = execute(job(src), tmp_path)
+    text = (tmp_path / exported["files"][0][0]).read_text(encoding="utf-8")
+    assert text.startswith(sample["text"]) and "结尾" in text and "其他页面" in text
+
+
+@pytest.mark.parametrize("page", [False, 0, -1, 4, "1"])
+def test_slide_sample_checks_source_page_and_output_format(tmp_path, page):
+    src = sample(tmp_path)
+    with pytest.raises(ValueError, match="页码"):
+        execute(preview_job(src, page), tmp_path)
+    with pytest.raises(ValueError, match="提取格式"):
+        execute(preview_job(src, fmt="html"), tmp_path)
+    with pytest.raises(ValueError, match="已变更"):
+        execute(dict(preview_job(src), mtimes=[0]), tmp_path)
+    other = tmp_path / "其他.txt"
+    other.write_bytes(b"abc")
+    with pytest.raises(ValueError, match="PPTX"):
+        execute(preview_job(other), tmp_path)
