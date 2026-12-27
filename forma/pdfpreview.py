@@ -1,11 +1,13 @@
 """Read-only result preview. Render one page at a time in a bounded worker."""
 
 from bisect import bisect_left, bisect_right
+from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QComboBox,
     QLineEdit,
     QPlainTextEdit,
@@ -43,10 +45,20 @@ class PDFPreview(ResultPreview):
             self.files.currentIndexChanged.connect(self.change_file)
             QShortcut(QKeySequence("Ctrl+PgUp"), self, activated=lambda: self.step_file(-1))
             QShortcut(QKeySequence("Ctrl+PgDown"), self, activated=lambda: self.step_file(1))
+        self.bookmarks = QComboBox()
+        self.bookmarks.setAccessibleName("按 PDF 书签跳转")
+        self.bookmarks.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.bookmarks.currentIndexChanged.connect(self.jump_bookmark)
+        self.bookmark_label = lbl("书签", "muted")
+        self.bookmark_label.setBuddy(self.bookmarks)
+        self.bookmark_bar = row(self.bookmark_label, self.bookmarks)
+        self.bookmark_bar.layout().setStretch(1, 1)
+        self.set_bookmarks([])
+        QShortcut(QKeySequence("Ctrl+B"), self.bookmarks, activated=self.bookmarks.setFocus)
         self.query = QLineEdit()
         self.query.setMaxLength(160)
         self.query.setClearButtonEnabled(True)
-        self.query.setPlaceholderText("查找 PDF 中的文字  ·  Ctrl + F")
+        self.query.setPlaceholderText("查找文字  ·  Ctrl + F")
         self.query.setAccessibleName("查找 PDF 中的文字")
         self.query.textChanged.connect(self.edit_query)
         self.query.returnPressed.connect(self.find)
@@ -55,7 +67,10 @@ class PDFPreview(ResultPreview):
         self.text_btn = btn("查看文字", self.toggle_text, "link")
         self.text_btn.setCheckable(True)
         self.text_btn.setToolTip("对照本页画面核对文字，可选中复制。识别结果可能有误。")
-        layout.addWidget(row(self.query, self.find_btn, self.text_btn))
+        self.tools = box()
+        self.tools.addWidget(self.bookmark_bar, 2)
+        self.tools.addWidget(row(self.query, self.find_btn, self.text_btn), 3)
+        layout.addLayout(self.tools)
         self.page = spin(1, item["count"], "", 1)
         self.page.setAccessibleName("预览页码")
         self.page.setToolTip("Ctrl + G 输入页码，按回车跳转")
@@ -102,7 +117,9 @@ class PDFPreview(ResultPreview):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        direction = Qt.Vertical if self.width() < 660 else Qt.Horizontal
+        compact = self.width() < 660
+        self.tools.setDirection(QBoxLayout.TopToBottom if compact else QBoxLayout.LeftToRight)
+        direction = Qt.Vertical if compact else Qt.Horizontal
         if self.splitter.orientation() != direction:
             self.splitter.setOrientation(direction)
             self.splitter.setSizes([600, 340])
@@ -154,10 +171,34 @@ class PDFPreview(ResultPreview):
         if 0 <= index < len(self.series):
             self.files.setCurrentIndex(index)
 
+    def set_bookmarks(self, entries, truncated=False):
+        with QSignalBlocker(self.bookmarks):
+            self.bookmarks.clear()
+            for level, title, page in entries:
+                indent = "　" * min(level - 1, 6)
+                self.bookmarks.addItem(f"{indent}{title}  ·  第 {page} 页", page)
+            count = f"前 {len(entries)} 条" if truncated else f"共 {len(entries)} 条"
+            self.bookmarks.setPlaceholderText(f"{count}  ·  Ctrl + B")
+            self.bookmark_label.setText(f"书签 · {count}" if truncated else "书签")
+            self.bookmarks.setToolTip("")
+            self.bookmarks.setVisible(bool(entries))
+            self.bookmark_bar.setVisible(bool(entries))
+        self.need_bookmarks = False
+
+    def jump_bookmark(self, index):
+        if index >= 0:
+            page = self.bookmarks.itemData(index)
+            if page == self.page.value():
+                self.navigation()
+            else:
+                self.page.setValue(page)
+
     def change_file(self, index):
         self.path = self.series[index]
         self.setWindowTitle("结果预览  ·  " + Path(self.path).name)
         self.matches = None if self.term else []
+        self.set_bookmarks([])
+        self.need_bookmarks = True
         with QSignalBlocker(self.page):
             self.page.setMaximum(1)
             self.page.setEnabled(False)
@@ -199,6 +240,14 @@ class PDFPreview(ResultPreview):
             self.next_file.setEnabled(index + 1 < len(self.series))
         self.previous.setEnabled(self.page.value() > 1)
         self.next.setEnabled(self.page.value() < self.page.maximum())
+        if self.bookmarks.count():
+            with QSignalBlocker(self.bookmarks):
+                if self.bookmarks.currentData() != self.page.value():
+                    self.bookmarks.setCurrentIndex(self.bookmarks.findData(self.page.value()))
+            tip = self.bookmarks.placeholderText()
+            if title := self.bookmarks.currentText():
+                tip = f"<qt>{escape(title)}<br>{tip}</qt>"
+            self.bookmarks.setToolTip(tip)
         can_jump = bool(self.matches) and (
             len(self.matches) > 1 or self.page.value() - 1 not in self.matches
         )
@@ -216,6 +265,7 @@ class PDFPreview(ResultPreview):
     def preview_options(self):
         return dict(
             pdf_only=True,
+            include_bookmarks=self.need_bookmarks,
             include_text=self.text_btn.isChecked(),
             page=self.page.value() - 1,
             pw=self.pw,
@@ -225,10 +275,14 @@ class PDFPreview(ResultPreview):
 
     def load_error(self, message):
         super().load_error(message)
+        self.set_bookmarks([])
+        self.need_bookmarks = True
         self.transcript.setPlaceholderText("未读取到本页文字。")
 
     def display(self, result):
         info = result["items"][0]
+        if "bookmarks" in info:
+            self.set_bookmarks(info["bookmarks"], info.get("bookmarks_truncated", False))
         if "matches" in info:
             self.matches = info["matches"]
         with QSignalBlocker(self.page):
@@ -239,16 +293,19 @@ class PDFPreview(ResultPreview):
         self.show_image(result)
         self.display_text(info)
         self.navigation()
-        text = f"第 {self.page.value()} 页  ·  Page Up / Page Down 翻页"
+        text = "PgUp / PgDn 翻页"
         if self.term and self.matches:
             text = f"匹配 {len(self.matches)} 页"
             if info.get("truncated"):
                 text += "，仅标出前 200 处"
         elif self.term:
             text = "未找到匹配文字。扫描件可先导出可搜索 PDF。"
+        if info.get("bookmark_error"):
+            text += "  ·  书签无法读取"
         self.status.setText(text)
 
     def done(self, result):
         self.pw = ""
+        self.set_bookmarks([])
         self.clear_text()
         super().done(result)

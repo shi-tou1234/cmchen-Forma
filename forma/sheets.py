@@ -121,7 +121,9 @@ def write_sheet(sheet, dest, remaining):
 def open_sheets(src):
     from openpyxl import load_workbook
 
-    with closing(load_workbook(src, read_only=True, data_only=True, keep_links=False)) as book:
+    with src.open("rb") as stream, closing(
+        load_workbook(stream, read_only=True, data_only=True, keep_links=False)
+    ) as book:
         sheets = [s for s in book.worksheets if s.sheet_state == "visible"]
         require(sheets, "文件中没有可导出的可见工作表。")
         yield sheets

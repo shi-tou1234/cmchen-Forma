@@ -194,6 +194,7 @@ def test_input_grid_and_export_follow_the_selected_separator(win, app, tmp_path,
     assert panel.auto.isHidden() and not panel.options()
     view.work.select(0)
     assert view.sample_btn.isVisible() and "分列" in view.sample_btn.text()
+    assert "CSV 原文" in view.sample_btn.toolTip() and "公式" not in view.sample_btn.toolTip()
     view.sample_btn.click()
     grid = view.sample.table
     wait_for(app, lambda: grid.rowCount() == 3)
