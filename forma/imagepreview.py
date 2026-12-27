@@ -15,6 +15,7 @@ class ImagePreview(ResultPreview):
     def __init__(self, parent, data=None, *, series=()):
         super().__init__(parent, series)
         layout = box(self, m=14, g=9)
+        self.caption = []
         self.position = None
         if len(series) > 1:
             self.files = combo([Path(path).name for path in series])
@@ -90,6 +91,7 @@ class ImagePreview(ResultPreview):
         self.schedule()
 
     def set_feedback(self, *, loading=False, error=False):
+        self.caption.clear()
         self.scroll.setVisible(not error)
         self.layout().setStretchFactor(self.feedback, int(error))
         self.problem.setVisible(error)
@@ -119,9 +121,22 @@ class ImagePreview(ResultPreview):
         width, height = info["dims"]
         self.set_feedback()
         pm = self.show_image(data)
-        text = f"{info['kind'].upper()}  ·  {width} × {height} 像素  ·  {size(info['bytes'])}"
+        self.caption.append(f"{info['kind'].upper()}  ·  {width} × {height} 像素  ·  {size(info['bytes'])}")
         if info.get("animated"):
-            text += "  ·  仅预览第一页" if info["kind"] == "tiff" else "  ·  仅预览首帧"
+            self.caption.append("仅预览第一页" if info["kind"] == "tiff" else "仅预览首帧")
         if pm.width() < width or pm.height() < height:
-            text += "  ·  预览已缩小"
+            self.caption.append("预览已缩小")
+        self.update_caption()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.update_caption()
+
+    def update_caption(self):
+        if not self.caption:
+            return
+        sep = "  ·  "
+        text = sep.join(self.caption)
+        if len(self.caption) > 1 and self.status.fontMetrics().horizontalAdvance(text) > self.status.width():
+            text = self.caption[0] + "\n" + sep.join(self.caption[1:])
         self.status.setText(text)

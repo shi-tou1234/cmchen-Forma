@@ -157,7 +157,7 @@ def test_single_history_image_recovers_in_place_and_rejects_non_image(win, app, 
 def test_renamed_bmp_and_tiff_share_history_navigation(win, app, tmp_path):
     paths = [tmp_path / "前页.BMP", tmp_path / "附录.TiF"]
     Image.new("RGB", (160, 90), "red").save(paths[0])
-    Image.new("RGB", (120, 150), "blue").save(
+    Image.new("RGB", (810, 1200), "blue").save(
         paths[1], save_all=True, append_images=[Image.new("RGB", (90, 90), "green")]
     )
     originals = [p.read_bytes() for p in paths]
@@ -173,6 +173,14 @@ def test_renamed_bmp_and_tiff_share_history_navigation(win, app, tmp_path):
         assert d.files.currentText() == paths[1].name
         assert "TIFF" in d.status.text() and "仅预览第一页" in d.status.text()
         assert d.sheet.page.toImage().pixelColor(1, 1).name() == "#0000ff"
+        wide = d.status.text()
+        assert "预览已缩小" in wide and "\n" not in wide
+        d.resize(360, 574)
+        app.processEvents()
+        assert d.width() <= 360 and "\n仅预览第一页  ·  预览已缩小" in d.status.text()
+        d.resize(860, 734)
+        app.processEvents()
+        assert d.status.text() == wide
 
     inspect_preview(win, paths[0], inspect, from_history=True)
     assert [p.read_bytes() for p in paths] == originals
