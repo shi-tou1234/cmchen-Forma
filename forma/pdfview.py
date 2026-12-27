@@ -134,15 +134,17 @@ class PDFView(QWidget):
         self.paths = []
         self.items = []
         self.thumbs = {}
+        self.photo_rows = set()
         self.ink = []
         self.marked_pages = set()
         self.cached = None
         self.display_key = None
         self.loading = None
+        self.preview_error = None
         lay = box(self)
         self.count = Counter()
         self.clearbtn = btn("换一份", lambda: host.choose("pdf", True))
-        self.addbtn = btn("添加 PDF", lambda: host.choose("pdf"), pic="plus")
+        self.addbtn = btn("添加文件", lambda: host.choose("pdf"), pic="plus")
         lay.addWidget(
             row(
                 lbl("整理 PDF", "title"),
@@ -152,7 +154,7 @@ class PDFView(QWidget):
                 self.addbtn,
             )
         )
-        self.empty = host.drop("打开一份或多份 PDF", "拖动缩略图排序，选页后可旋转、删除或单独提取。", "pdf")
+        self.empty = host.drop("打开 PDF 或图片", "拖动缩略图排序，选页后可旋转、删除或单独提取。", "pdf")
         lay.addWidget(self.empty, 1)
         self.work = Panes(["选页", "预览", "格式与保存"], 675, 1)
         side, left = panel(8)
@@ -522,6 +524,7 @@ class PDFView(QWidget):
             self.thumbs = {}
             self.marked_pages.clear()
             self.cached = None
+            self.preview_error = None
             self.display_key = None
             self.baseline = None
             self.name.setText(Path(paths[0]).stem + "-整理")
@@ -593,12 +596,16 @@ class PDFView(QWidget):
         if self.pages.count() < 2:
             return
         original = self.plan()
-        groups = {}
-        for ref in original:
-            groups.setdefault(ref[0], []).append(ref)
-        if len(groups) > 2:
-            return self.host.message("一次可整理一份正反面合扫的 PDF，或正面、背面各一份。")
-        dialog = DuplexDialog(self, [groups[i] for i in sorted(groups)])
+        if all(self.items[ref[0]]["kind"] != "pdf" for ref in original):
+            sides = [original]
+        else:
+            groups = {}
+            for ref in original:
+                groups.setdefault(ref[0], []).append(ref)
+            if len(groups) > 2:
+                return self.host.message("请使用一叠图片、一份合扫 PDF，或正面和背面各一个文件。")
+            sides = [groups[i] for i in sorted(groups)]
+        dialog = DuplexDialog(self, sides)
         if dialog.exec():
             if dialog.thumbs is not self.thumbs or original != self.plan():
                 self.host.message("页面列表已变化，未应用排序。请重新打开双面扫描排序。")
@@ -726,11 +733,15 @@ class PDFView(QWidget):
                 self.marked_pages = {tuple(self.pages.item(0).data(Qt.UserRole)[:2])}
         marked = []
         if scoped or self.renumber:
+            if self.renumber:
+                self.photo_rows.clear()
             for i in range(total):
                 item = self.pages.item(i)
                 if scoped and self.marked(item):
                     marked.append(i + 1)
                 if self.renumber:
+                    if self.items[item.data(Qt.UserRole)[0]]["kind"] != "pdf":
+                        self.photo_rows.add(i)
                     title = f"第 {i + 1} 页"
                     if item.text() != title:
                         item.setText(title)
@@ -765,6 +776,8 @@ class PDFView(QWidget):
         warnings = []
         if only and not n:
             warnings.append("请在左侧选择要保存的页面。")
+        if self.photo_rows and (not only or self.photo_rows & rows):
+            warnings.append("图片按 144 dpi 放入，每张一页，多帧只取首帧。")
         if self.pw and (not editing or self.protect.currentIndex() == 2):
             warnings.append("保存后无需密码即可打开。")
         if editing and self.searchable.isChecked():
@@ -827,6 +840,7 @@ class PDFView(QWidget):
         task = Worker(
             dict(
                 paths=[str(self.paths[i])],
+                mtimes=[self.items[i]["mtime"]],
                 target="probe",
                 options=dict(view="page", page=j, pw=self.pw, rotation=r, changes=opts),
             ),
@@ -834,6 +848,7 @@ class PDFView(QWidget):
         )
         self.loading = task
         generation = self.thumbs
+        self.preview_error = None
         self.preview_msg.setText("正在更新预览…")
 
         def done():
@@ -847,9 +862,9 @@ class PDFView(QWidget):
                 pm.loadFromData(task.result["previews"]["image"])
                 self.cached = (key, pm)
                 transition(self.sc.viewport())
-                self.draw_page(key)
             else:
-                self.preview_msg.setText(task.error[:48] or "预览未完成")
+                self.preview_error = key, task.error[:48] or "预览未完成"
+            self.draw_page(key)
 
         task.finished.connect(done)
         task.start()
@@ -860,6 +875,11 @@ class PDFView(QWidget):
         if previous and previous[:3] != key[:3]:
             transition(self.sc.viewport(), -6 if key[:2] > previous[:2] else 6)
         self.display_key = key
+        if self.preview_error and self.preview_error[0] == key:
+            self.sheet.hide()
+            self.preview_msg.setText(self.preview_error[1])
+            return
+        self.sheet.show()
         if self.cached and self.cached[0] == key:
             pm = self.cached[1]
             self.show_zoom()

@@ -13,6 +13,8 @@ from .core import (
     MAX_PACK_FILES,
     MAX_PAGES,
     MAX_WORKSPACE_PAGES,
+    PDF_INPUTS,
+    PDFOUT,
     choices,
     detect,
     local,
@@ -27,7 +29,7 @@ def source_info(path, kind):
 
 
 def pdf_thumbnails(paths, opts, work, progress):
-    from . import pdf
+    from . import images, pdf
 
     # Validate the entire batch before spending time or disk space rendering it.
     remaining = min(MAX_WORKSPACE_PAGES, opts.get("remaining", MAX_WORKSPACE_PAGES))
@@ -35,19 +37,32 @@ def pdf_thumbnails(paths, opts, work, progress):
     total = 0
     with ExitStack() as stack:
         for path in paths:
-            require(detect(path) == "pdf", f"「{path.name}」不是 PDF。请到「文件转换」先转成 PDF。")
-            item = source_info(path, "pdf")
-            doc = pdf.opened(stack, path, opts.get("pw", ""))
-            total += len(doc)
+            kind = detect(path)
+            require(
+                kind in PDF_INPUTS,
+                f"「{path.name}」不是 PDF 或图片。请先在「文件转换」另存为 PDF。",
+            )
+            item = source_info(path, kind)
+            doc = pdf.opened(stack, path, opts.get("pw", "")) if kind == "pdf" else None
+            item["count"] = len(doc) if doc is not None else 1
+            item["locked"] = doc is not None and bool((doc.metadata or {}).get("encryption"))
+            total += item["count"]
             require(
                 total <= remaining,
                 f"一次最多整理 {MAX_WORKSPACE_PAGES} 页，当前还可添加 {remaining} 页。请分批打开或使用转换页。",
             )
-            item.update(count=len(doc), locked=bool((doc.metadata or {}).get("encryption")))
             rows.append(item)
             docs.append(doc)
         done = 0
         for i, doc in enumerate(docs):
+            if doc is None:
+                # Decode just one photo at a time, without encoding a full PDF for its thumbnail.
+                im = images.load(paths[i], rows[i]["kind"])
+                im.thumbnail((155, 205))
+                images.light(im).save(work / f"{i}-0.png")
+                done += 1
+                progress(95 * done // total)
+                continue
             for j, page in enumerate(doc):
                 pdf.render(page, width=155, height=205).save(work / f"{i}-{j}.png")
                 done += 1
@@ -82,6 +97,8 @@ def probe(paths, opts, work, progress):
         progress(int(i / len(paths) * 90))
         try:
             k = detect(path)
+            if opts.get("pdf_only"):
+                require(k == "pdf", "此文件已不是 PDF，请检查所在目录。")
             item = source_info(path, k)
             if not mode and k == "pdf":
                 import pymupdf
@@ -136,9 +153,9 @@ def probe(paths, opts, work, progress):
                         im.width * im.height <= 24_000_000, "编辑画布上限 2400 万像素，先用转换页缩小图片"
                     )
                 im.save(work / "image.png", compress_level=1)
-            elif mode in ("preview", "page") and k == "pdf":
+            elif mode in ("preview", "page") and k in PDF_INPUTS:
                 with ExitStack() as stack:
-                    d = pdf.opened(stack, path, opts.get("pw", ""))
+                    d = pdf.opened(stack, path, opts.get("pw", ""), kind=k)
                     item["count"] = len(d)
                     item["locked"] = bool((d.metadata or {}).get("encryption"))
                     if mode == "page":
@@ -236,16 +253,21 @@ def execute(job, work, progress=lambda n: None):
                 progress(int(95 * (i + 1) / len(paths)))
     else:
         kinds = [detect(p) for p in paths]
-        require(target in choices(kinds, o.get("engine", "auto")), "当前引擎不支持这组格式，请检查文件和设置")
-        require(
-            len(paths) == 1
-            or target in ("merge", "animate", "join")
-            or (o.get("pages") and set(kinds) == {"pdf"}),
-            "批量任务需要逐个转换或明确指定合并方式",
-        )
+        workspace = o.get("pages") is not None
+        if workspace:
+            require(
+                (target in PDFOUT or target == "merge") and PDF_INPUTS.issuperset(kinds),
+                "整理页面只支持 PDF 和图片，请检查来源和导出格式",
+            )
+        else:
+            require(target in choices(kinds, o.get("engine", "auto")), "当前引擎不支持这组格式，请检查文件和设置")
+            require(
+                len(paths) == 1 or target in ("merge", "animate", "join"),
+                "批量任务需要逐个转换或明确指定合并方式",
+            )
         from . import images, office, pdf
 
-        if kinds[0] == "pdf" or (kinds[0] in IMAGE and target in ("merge", "pdf")):
+        if workspace or kinds[0] == "pdf" or (kinds[0] in IMAGE and target in ("merge", "pdf")):
             note = pdf.convert(paths, kinds, target, o, out, progress)
         elif kinds[0] in IMAGE:
             note = images.convert(paths, kinds, target, o, out, progress)

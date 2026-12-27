@@ -509,16 +509,18 @@ def probe(parent, paths, view="", **opts):
     return task.result
 
 
-def preview(parent, path, pw=""):
+def preview(parent, path, pw="", *, series=()):
     if Path(path).suffix.lower() == ".zip":
         return open_folder(path)
-    data = probe(parent, [path], "preview", pw=pw, engine=getattr(parent.window(), "engine", "auto"))
+    data = probe(
+        parent, [path], "preview", pw=pw, pdf_only=bool(series), engine=getattr(parent.window(), "engine", "auto")
+    )
     if not data:
         return
     if data["items"][0]["kind"] == "pdf":
         from .pdfpreview import PDFPreview
 
-        dialog = PDFPreview(parent, data)
+        dialog = PDFPreview(parent, data, series=series)
         dialog.exec()
         dialog.deleteLater()
         return
