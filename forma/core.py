@@ -5,6 +5,7 @@ import csv
 import os
 import re
 import shutil
+import stat
 import sys
 import zipfile
 from functools import lru_cache
@@ -404,7 +405,13 @@ def inspect_zip(p):
 
 
 def binary_kind(p):
-    require(p.is_file() and 0 < p.stat().st_size <= MAX_SIZE, "文件不存在、为空或超过 512 MiB")
+    try:
+        info = p.stat()
+    except FileNotFoundError as error:
+        raise ValueError("文件已移动或不存在，请检查所在目录。") from error
+    require(stat.S_ISREG(info.st_mode), "请选择普通文件，不能直接打开文件夹或设备。")
+    require(info.st_size > 0, "文件为空，请重新下载或另存一份。")
+    require(info.st_size <= MAX_SIZE, f"文件超过 {MAX_SIZE // 1024**2} MiB，请选择较小的副本。")
     with p.open("rb") as f:
         b = f.read(8192)
     ext = p.suffix.lower()[1:]
