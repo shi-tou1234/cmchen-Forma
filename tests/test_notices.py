@@ -5,8 +5,11 @@ import weakref
 
 import pytest
 from PIL import Image
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
-from forma import widgets
+from forma import ui, widgets
 from test_ui import app as app, sample_pdf, wait_for, win as win
 
 
@@ -46,6 +49,181 @@ def test_a_notice_action_can_install_another_action_without_running_twice(win):
     win.notice_action.click()
     win.activate_notice()
     assert actions == ["继续", "查看"] and not win.notice.isVisible()
+
+
+@pytest.mark.parametrize("width", [360, 1160])
+def test_read_every_import_error_inline_without_moving_the_page(win, app, monkeypatch, width):
+    dialogs = []
+    monkeypatch.setattr(ui, "warn", lambda *args: dialogs.append(args))
+    win.resize(width, 640)
+    app.processEvents()
+    before = win.stack.geometry()
+    win.nav[0].setFocus()
+    errors = [{"path": f"私人目录/第{i}份.pdf", "error": "文件内容不完整，请重新下载"} for i in range(120)]
+    errors[-1]["error"] = "请检查 <b>最后一份</b> 文件"
+    win.home.loaded({"items": errors})
+    app.processEvents()
+    assert win.nav[0].hasFocus() and win.notice_action.text() == "查看原因"
+    assert win.dismiss.isActive()
+    win.notice_action.click()
+    app.processEvents()
+    assert not dialogs and QApplication.activeModalWidget() is None
+    details = win.notice_details
+    assert details.isVisible() and details.isReadOnly() and details.hasFocus()
+    assert details.accessibleName() and win.notice_action.text() == "收起"
+    assert not win.dismiss.isActive() and details.toPlainText().endswith(errors[-1]["error"])
+    assert "私人目录" not in details.toPlainText()
+    assert "最后一份" not in win.notice_label.toolTip()
+    assert win.width() == width and win.stack.geometry() == before
+    assert before.contains(details.geometry()) and details.horizontalScrollBar().maximum() == 0
+    QTest.keyClick(details, Qt.Key_End, Qt.ControlModifier)
+    scroll = details.verticalScrollBar()
+    assert scroll.value() > 0 and details.textCursor().atEnd()
+    assert details.viewport().rect().contains(details.cursorRect().center())
+    QTest.keyClick(details, Qt.Key_Escape)
+    assert details.isHidden() and win.notice_action.hasFocus() and win.dismiss.isActive()
+    assert win.notice_action.text() == "查看原因"
+    QTest.keyClick(win.notice_action, Qt.Key_Space)
+    assert details.isVisible() and scroll.value() == 0
+    win.notice_close.click()
+    assert details.isHidden() and not details.toPlainText() and win.notice.isHidden()
+    assert win.stack.geometry() == before
+
+
+def test_new_notice_and_navigation_retire_expanded_reasons(win, app, monkeypatch):
+    monkeypatch.setattr(ui, "warn", lambda *_: pytest.fail("unexpected modal warning"))
+    win.message("未能保存", details="第一份的原因", timeout=0)
+    win.notice_action.click()
+    win.message("未能打开", details="第二份的原因", timeout=0)
+    assert win.notice_details.isHidden() and win.notice_action.text() == "查看原因"
+    win.notice_action.click()
+    assert win.notice_details.toPlainText() == "第二份的原因"
+    win.notice_action.click()
+    assert win.notice_details.isHidden() and not win.dismiss.isActive()
+    win.notice_action.click()
+    win.goto(5)
+    app.processEvents()
+    assert win.notice_details.isHidden() and not win.notice_details.toPlainText()
+    assert win.notice.isHidden() and win.status.isEnabled()
+    actions = []
+    win.message("未能保存", details="旧消息")
+    win.notice_action.click()
+    win.message("正在读取", "取消", lambda: actions.append(True), timeout=0)
+    assert win.notice_details.isHidden() and not win.notice_details.toPlainText()
+    win.notice_action.click()
+    assert actions == [True] and win.notice.isHidden()
+
+
+def test_invalid_save_and_missing_result_warn_in_place(win, app, monkeypatch):
+    monkeypatch.setattr(ui.QMessageBox, "exec", lambda *_: pytest.fail("unexpected modal warning"))
+    win.nav[0].setFocus()
+    win.enqueue([{"name": "保留?.png"}])
+    app.processEvents()
+    assert not win.tasks.rows and win.nav[0].hasFocus()
+    assert win.notice.isVisible() and "有效的文件名" in win.notice_label.text()
+    win.goto(4)
+    win.tasks.pack()
+    assert win.notice_label.text() == "结果文件已不存在"
+    assert win.stack.currentWidget() == win.tasks
+
+
+def test_only_offer_details_when_more_is_available_and_follow_resizing(win, app, monkeypatch):
+    monkeypatch.setattr(ui.QMessageBox, "exec", lambda *_: pytest.fail("unexpected modal warning"))
+    win.resize(1160, 760)
+    app.processEvents()
+    reason = "至少保留一页。需要重新开始时，请点「换一份」。"
+    ui.warn(win.pdf, reason)
+    app.processEvents()
+    assert win.notice.isVisible() and win.notice_action.isHidden()
+    win.resize(360, 640)
+    app.processEvents()
+    assert win.notice_action.isVisible()
+    win.notice_action.click()
+    app.processEvents()
+    details = win.notice_details
+    assert details.hasFocus() and details.toPlainText() == reason
+    for width in (360, 1160, 410):
+        win.resize(width, 640)
+        app.processEvents()
+        rect = details.geometry()
+        assert rect.left() == win.stack.contentsRect().left()
+        assert rect.right() == win.stack.contentsRect().right()
+        assert rect.bottom() == win.stack.contentsRect().bottom()
+        assert win.notice_action.isVisible() and win.notice_action.text() == "收起"
+    win.resize(1160, 760)
+    app.processEvents()
+    QTest.keyClick(details, Qt.Key_Escape)
+    app.processEvents()
+    assert details.isHidden() and win.notice_action.isHidden() and win.notice_close.hasFocus()
+    ui.warn(win, "请先勾选当前图层")
+    win.resize(360, 640)
+    app.processEvents()
+    assert win.notice_action.isHidden()
+    win.message("未能打开", details="请先关闭原程序，再试一次。")
+    assert win.notice_action.isVisible()
+
+
+def test_page_and_layer_warnings_keep_the_current_document(win, app, tmp_path, monkeypatch):
+    monkeypatch.setattr(ui.QMessageBox, "exec", lambda *_: pytest.fail("unexpected modal warning"))
+    win.import_paths([sample_pdf(tmp_path)], "pdf")
+    wait_for(app, lambda: win.reader is None and not win.pdf.loading)
+    pages = win.pdf.pages
+    pages.selectAll()
+    count = pages.count()
+    win.pdf.delete()
+    assert pages.count() == count == len(pages.selectedItems())
+    assert "至少保留一页" in win.notice_label.text()
+    path = tmp_path / "图层.png"
+    Image.new("RGB", (20, 20), "white").save(path)
+    win.import_paths([str(path)], "image")
+    wait_for(app, lambda: win.reader is None)
+    editor = win.editor
+    editor.set_tool("brush")
+    editor.list.item(0).setCheckState(Qt.Unchecked)
+    assert not editor.layers[0].visible
+    original = editor.state()
+    editor.perform((2, 2), (5, 5), [(2, 2)])
+    assert win.notice_label.text() == "请先勾选当前图层"
+    assert editor.state() == original and win.stack.currentWidget() == editor
+
+
+def test_background_completions_preserve_the_reading_position_and_live_queue(win, app):
+    win.resize(360, 640)
+    win.set_motion(True)
+    app.processEvents()
+    waiting = {"state": "等待中"}
+    win.tasks.rows.append(waiting)
+    try:
+        win.queue_status()
+        assert win.status.isEnabled() and win.view_tasks.isVisible()
+        errors = "\n".join(f"文件 {i} 无法打开，请检查所在目录。" for i in range(80))
+        win.message("80 个文件未能打开", details=errors)
+        win.notice_action.click()
+        app.processEvents()
+        details = win.notice_details
+        assert not win.status.isEnabled() and details.hasFocus()
+        QTest.keyClick(details, Qt.Key_PageDown)
+        position = details.verticalScrollBar().value()
+        assert position > 0
+        for row in (
+            {"state": "已完成", "paths": ["另一份.png"], "note": ""},
+            {"state": "失败", "note": "保存位置已移动"},
+            {"state": "已取消", "note": "任务已取消"},
+        ):
+            win.completed(row)
+            win.queue_status()
+            app.processEvents()
+            assert details.isVisible() and details.hasFocus() and details.toPlainText() == errors
+            assert details.verticalScrollBar().value() == position
+            assert not win.dismiss.isActive()
+        win.notice_close.click()
+        assert win.status.isEnabled() and win.view_tasks.isVisible() and details.isHidden()
+        assert "剩余 1 项" in win.status_text.text()
+        win.view_tasks.click()
+        assert win.stack.currentWidget() == win.tasks
+    finally:
+        win.tasks.rows.remove(waiting)
+        win.queue_status()
 
 
 def observe_results(monkeypatch, view):

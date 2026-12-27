@@ -1,5 +1,6 @@
 """Forma desktop shell and serial task queue."""
 
+from html import escape
 import json
 import stat
 import sys
@@ -66,6 +67,7 @@ from .errors import OUTPUT_FOLDER, FormaError, error_text
 from .slideoptions import SlideOptions
 from .slidepreview import SlidePreview
 from .motion import TAP, TRAVEL, Check, Counter, Indicator, Progress, Tween, color, transition
+from .notice import NoticeDetails
 from .pdfoptions import SplitOptions, bookmark_option, searchable_option
 from .pdfview import PDFView
 from .sheetoptions import SheetOptions
@@ -1555,6 +1557,7 @@ class Window(QMainWindow):
         footer.addWidget(self.status, 0, 0)
         footer.addWidget(self.notice, 0, 0)
         content.addWidget(self.bar)
+        self.notice_details = NoticeDetails(self)
         shell.addWidget(stage, 1)
         self.engine = self.settings.value("officeEngine", "auto")
         if self.engine not in ENGINES:
@@ -1745,6 +1748,8 @@ class Window(QMainWindow):
     def goto(self, i):
         old = self.stack.currentIndex()
         if old != i:
+            if not self.notice_details.isHidden():
+                self.close_notice()
             transition(self.stack, -7 if i > old else 7, duration=TRAVEL)
         self.stack.setCurrentIndex(i)
         if old != i and hasattr(self.stack, "_outgoing"):
@@ -1880,9 +1885,10 @@ class Window(QMainWindow):
         return icon(key, ink)
 
     def message(self, text, action="", fn=None, timeout=6500, details="", *, owner=None):
+        self.notice_details.reset(details)
         if details:
-            action = "查看原因"
-            fn = lambda: warn(self, details)
+            action = self.notice_details.action
+            fn = None
         transition(self.bar, -4)
         self.notice_label.setText(text.replace("\n", " "))
         error = bool(details) or text.startswith(("未完成", "请检查", "未能")) or "项未完成" in text
@@ -1896,23 +1902,26 @@ class Window(QMainWindow):
             else "tasks"
         )
         self.notice_icon.setPixmap(self.state_icon(key).pixmap(18, 18))
-        self.notice_label.setToolTip(details or text)
+        self.notice_label.setToolTip(f"<qt>{escape(text)}</qt>")
         self.notice_label.setAccessibleName(text)
         self.notice_action.setText(action)
         self.notice_action.setVisible(bool(action))
         self.notice_fn = fn
         self.notice_owner = owner
         self.notice.show()
+        self.notice_details.sync_action()
         self.status.setEnabled(False)
         self.notice.raise_()
         if hasattr(self.bar, "_outgoing"):
             self.bar._outgoing.raise_()
         self.dismiss.stop()
+        self.dismiss.setInterval(timeout)
         if timeout:
-            self.dismiss.start(timeout)
+            self.dismiss.start()
 
     def close_notice(self):
         self.dismiss.stop()
+        self.notice_details.reset()
         # A deferred import can hold the whole decoded document until its action is released.
         self.notice_fn = None
         self.notice_owner = None
@@ -1925,6 +1934,9 @@ class Window(QMainWindow):
         self.status.setEnabled(True)
 
     def activate_notice(self):
+        if self.notice_details.reasons:
+            self.notice_details.toggle()
+            return
         fn = self.notice_fn
         self.close_notice()
         if fn:
@@ -1973,8 +1985,10 @@ class Window(QMainWindow):
             self.enqueue(jobs)
 
     def completed(self, record):
-        # A background save must not replace a pending import or its cancel action.
-        if self.reader or (self.notice.isVisible() and self.notice_fn and not self.dismiss.isActive()):
+        # Keep an active read, a pending decision or a list the user is reading.
+        if self.reader or self.notice_details.isVisible():
+            return
+        if self.notice.isVisible() and self.notice_fn and not self.dismiss.isActive():
             return
         if record["state"] == "已完成":
             paths = record["paths"]

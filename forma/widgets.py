@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPlainTextEdit,
     QProgressDialog,
     QScrollArea,
@@ -160,7 +159,7 @@ QSpinBox::up-arrow {{image:url("{up}");height:9px;width:9px;}}
 QSpinBox::down-arrow {{image:url("{arrow}");height:9px;width:9px;}}
 QCheckBox::indicator,QListWidget::indicator {{border:1px solid {sub};border-radius:4px;width:14px;height:14px;background:{paper};}}
 QListWidget::indicator:checked {{background:#197159;image:url("{check}");border-color:#197159;}}
-QLineEdit:focus,QSpinBox:focus,QComboBox:focus {{border-color:{accent};}}
+QLineEdit:focus,QSpinBox:focus,QComboBox:focus,QPlainTextEdit#noticeDetails:focus {{border-color:{accent};}}
 QScrollArea,QStackedWidget,QScrollArea>QWidget>QWidget {{border:0;background:transparent;}}
 QTableWidget,QListWidget,QPlainTextEdit,QTextEdit,QAbstractItemView {{background:{paper};border:1px solid {line};border-radius:8px;selection-background-color:{soft};selection-color:{accent};outline:none;gridline-color:{line};}}
 QListWidget::item {{padding:6px;border-radius:5px;}}
@@ -468,10 +467,8 @@ def symbol(key, fg="#247e69", bg="#e4f4ed", size=40):
 
 
 def warn(parent, text):
-    dialog = QMessageBox(QMessageBox.Warning, "Forma", "", QMessageBox.Ok, parent)
-    dialog.setTextFormat(Qt.PlainText)
-    dialog.setText(str(text)[:1500])
-    dialog.exec()
+    reason = str(text)
+    parent.window().message(reason.partition("\n")[0], details=reason)
 
 
 def open_folder(path):
