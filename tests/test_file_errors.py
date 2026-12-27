@@ -79,6 +79,35 @@ def test_user_instructions_survive_worker_boundary(tmp_path):
         run(dict(target="probe", paths=[path], options={"view": "image"}))
 
 
+@pytest.mark.parametrize("name, data, hint", [
+    ("数据.csv", b"\0\x02", "UTF-8"),
+    ("导出.csv", b"a,b\n1,\x0b", "控制字符"),
+    ("记录.txt", b"\x01\x02\x03", "控制字符"),
+    ("日志.txt", b"\xff", "编码"),
+])
+def test_unreadable_text_suggests_a_recovery_without_changing_the_source(tmp_path, name, data, hint):
+    path = tmp_path / name
+    path.write_bytes(data)
+    item = execute(dict(target="probe", paths=[path]), tmp_path)["items"][0]
+    assert hint in item["error"] and "请" in item["error"]
+    if path.suffix == ".txt":
+        from forma.textreader import read_part
+
+        with pytest.raises(ValueError) as error:
+            read_part(path, {})
+        assert str(error.value) == item["error"]
+    assert path.read_bytes() == data
+
+
+def test_text_keeps_form_feeds_and_vertical_tabs_that_xlsx_would_reject(tmp_path):
+    from forma.textreader import read_part
+
+    path = tmp_path / "分段.txt"
+    text = "首页\f下一页\v末行"
+    path.write_text(text, encoding="utf-8")
+    assert core.detect(path) == "txt" and read_part(path, {})["text"] == text
+
+
 def test_unreadable_destination_hides_system_paths_before_a_job_starts(win, tmp_path, monkeypatch):
     def denied(path):
         raise PermissionError(13, "access denied", str(path))

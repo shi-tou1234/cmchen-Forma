@@ -302,14 +302,14 @@ def decode_text(data, *, partial=False):
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         encodings = ("utf-16",)
     else:
-        require(b"\0" not in data, "无法识别的二进制内容")
+        require(b"\0" not in data, "无法识别的二进制内容。若为文本，请另存为 UTF-8 后重试。")
         encodings = ("utf-8-sig", "gb18030")
     for enc in encodings:
         try:
             return codecs.getincrementaldecoder(enc)().decode(data, final=not partial)
         except UnicodeError:
             pass
-    raise FormaError("文本需要 UTF-8、UTF-16 或 GB18030 编码")
+    raise FormaError("无法识别文本编码，请另存为 UTF-8、UTF-16 或 GB18030。")
 
 
 def inspect_zip(p):
@@ -482,8 +482,14 @@ def binary_kind(p):
     return None
 
 
+def check_text_controls(text, *, csv_input=False):
+    # A text document may contain form feeds and vertical tabs. An XLSX cell cannot.
+    pattern = r"[\0-\x08\x0b\x0c\x0e-\x1f]" if csv_input else r"[\0-\x08\x0e-\x1f]"
+    require(not re.search(pattern, text), "文件内容含不支持的控制字符，请清理后重新导入。")
+
+
 def check_csv_text(text):
-    require(not re.search(r"[\0-\x08\x0b\x0c\x0e-\x1f]", text), "文件内容无法识别")
+    check_text_controls(text, csv_input=True)
     require(any(x in text for x in ",;\t\r\n"), "CSV 缺少字段或行分隔符")
 
 
@@ -497,7 +503,7 @@ def detect(p):
         # Markup and heading characters are ordinary CSV cell contents.
         check_csv_text(s)
         return "csv"
-    require(not re.search(r"[\0-\x08\x0e-\x1f]", s), "文件内容无法识别")
+    check_text_controls(s)
     if re.search(r"<svg(?:\s|>)", s[:4096], re.I):
         require(ET.fromstring(s).tag.split("}")[-1] == "svg", "SVG 结构不正确")
         return "svg"
