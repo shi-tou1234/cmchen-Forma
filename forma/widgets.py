@@ -173,6 +173,7 @@ QScrollBar::handle:vertical {{background:{"#4a5e60" if dark else "#c9d6d1"};min-
 QScrollBar::handle:vertical:hover {{background:{sub};}}
 QTableWidget::item:hover,QListWidget::item:hover {{background:{hover};}}
 QTableWidget::item:selected,QListWidget::item:selected {{background:{soft};color:{accent};}}
+QTableWidget#sheetSample::item:focus {{border:2px solid {accent};padding:6px;}}
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {{height:0;}}
 QProgressBar {{border:0;background:{hover};border-radius:4px;text-align:center;}}
 QProgressBar::chunk {{background:{accent};border-radius:4px;}}

@@ -63,6 +63,7 @@ from .motion import TAP, TRAVEL, Check, Counter, Indicator, Progress, Tween, col
 from .pdfoptions import SplitOptions, searchable_option
 from .pdfview import PDFView
 from .sheetoptions import SheetOptions
+from .sheetpreview import SheetPreview
 from .widgets import (
     Elided,
     Location,
@@ -389,12 +390,18 @@ class Convert(QWidget):
         self.cover.setCursor(Qt.PointingHandCursor)
         self.cover.mouseReleaseEvent = lambda e: self.inspect(0)
         single.addWidget(self.cover, 1)
+        self.sample = SheetPreview()
+        single.addWidget(self.sample, 1)
         single.addWidget(self.file_title)
         single.addWidget(self.file_desc)
         left.addWidget(self.card, 1)
         self.inspectbtn = btn("预览", self.inspect)
+        self.sample_btn = btn("查看数据", None)
+        self.sample_btn.setCheckable(True)
+        self.sample_btn.toggled.connect(self.update_sample)
+        self.sample_btn.hide()
         self.removebtn = btn("移出列表", self.remove, "quiet")
-        left.addWidget(row(self.inspectbtn, None, self.removebtn))
+        left.addWidget(row(self.inspectbtn, self.sample_btn, None, self.removebtn))
         self.hint = lbl("", "alert", True)
         self.work.add(mid)
         side, r = panel(15, g=10)
@@ -420,6 +427,7 @@ class Convert(QWidget):
         props.addWidget(self.ocr)
         self.sheets = SheetOptions()
         self.sheets.changed.connect(self.review_options)
+        self.sheets.changed.connect(self.update_sample)
         props.addWidget(self.sheets)
         self.direction = combo(["上下拼接", "左右拼接"])
         props.addWidget(self.direction)
@@ -704,6 +712,8 @@ class Convert(QWidget):
             self.table.update_control(idx)
         if not n:
             self.password.clear()
+            self.sample_btn.setChecked(False)
+            self.sample_btn.hide()
             self.sheets.set_items([])
             self.target.clear()
             self.menu_signature = None
@@ -792,7 +802,11 @@ class Convert(QWidget):
         self.password.setVisible(locked)
         self.split.setVisible(t == "split")
         self.ocr.setVisible(pdf and t in ("txt", "md", "docx"))
-        self.sheets.set_items(active if t == "csv" and kinds == {"xlsx"} else [])
+        sheet_data = t == "csv" and kinds == {"xlsx"}
+        self.sample_btn.setVisible(sheet_data and total == 1)
+        if self.sample_btn.isHidden():
+            self.sample_btn.setChecked(False)
+        self.sheets.set_items(active if sheet_data else [])
         self.frame.setVisible(t == "animate")
         self.direction.setVisible(t == "join")
         self.dims.setVisible(imgs)
@@ -955,6 +969,15 @@ class Convert(QWidget):
                     table.setRangeSelected(QTableWidgetSelectionRange(idx, 0, idx, 3), True)
             table.blockSignals(False)
             table.scrollToItem(table.item(dest, 0))
+
+    def update_sample(self, *_):
+        show = self.sample_btn.isChecked()
+        self.sample_btn.setText("收起数据" if show else "查看数据")
+        self.cover.setVisible(not show)
+        if show:
+            self.sample.select(self.items[0], self.sheets.picker.currentData() or 1)
+        else:
+            self.sample.reset()
 
     def inspect(self, index=None):
         active = [self.items[index]] if index is not None else self.current_items()
@@ -2095,6 +2118,8 @@ class Window(QMainWindow):
         if issues and not self.confirm("\n".join(issues) + "\n确定关闭吗？"):
             e.ignore()
             return
+        for view in (self.home, self.docs):
+            view.sample.shutdown()
         for worker in [self.reader, self.tasks.worker, self.pdf.loading]:
             if worker:
                 worker.stop.set()
