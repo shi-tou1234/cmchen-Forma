@@ -8,7 +8,8 @@ from PIL import Image
 
 from forma.core import MAX_PAGES, choices, destination
 from forma.jobs import run
-from test_ui import app as app, saved_files, win as win
+from test_pdf_workflow import choose_action
+from test_ui import app as app, saved_files, wait_for, win as win
 
 
 def scans(folder, name="扫描件", colors=("red", "green", "blue")):
@@ -92,4 +93,69 @@ def test_mixed_merge_keeps_tiff_order_native_text_and_one_frame_of_gif(tmp_path)
         assert doc[2].get_text().strip() == "Attachment"
         assert [doc[i].get_pixmap().pixel(12, 12) for i in (0, 1, 3, 4, 5)] == [
             (255, 0, 0), (0, 128, 0), (0, 0, 255), (255, 255, 0), (0, 0, 128)
+        ]
+
+
+def test_workspace_counts_each_tiff_page_before_thumbnails(tmp_path):
+    sources = [scans(tmp_path), scans(tmp_path, "附表", ("white", "purple"))]
+    opts = dict(view="pdf", remaining=4)
+    with pytest.raises(ValueError, match="还可添加 4 页"):
+        run(dict(paths=sources, target="probe", options=opts))
+    opts["remaining"] = 5
+    result = run(dict(paths=sources, target="probe", options=opts))
+    assert [item["count"] for item in result["items"]] == [3, 2]
+    assert set(result["previews"]) == {"0-0", "0-1", "0-2", "1-0", "1-1"}
+    assert fitz.Pixmap(result["previews"]["0-1"]).pixel(10, 10) == (0, 128, 0)
+
+
+def test_select_rotate_and_extract_a_later_tiff_page(win, app, tmp_path):
+    source = scans(tmp_path)
+    original = source.read_bytes()
+    win.dispatch([str(source)], "pdf")
+    view = win.pdf
+    assert view.pages.count() == 3
+    assert "首帧" not in view.impact.text()
+    view.pages.setCurrentRow(1)
+    view.rotatebtn.click()
+    view.only.click()
+    wait_for(app, lambda: view.cached and view.cached[0] == view.config())
+    preview = view.sheet.page.toImage()
+    assert preview.width() < preview.height()
+    assert preview.pixelColor(20, 20).name() == "#008000"
+    view.folder.setText(str(tmp_path))
+    (output,) = saved_files(win, app, view.save_btn)
+    with fitz.open(output) as doc:
+        assert len(doc) == 1 and doc[0].rect == fitz.Rect(0, 0, 50, 60)
+        assert doc[0].get_pixmap().pixel(15, 15) == (0, 128, 0)
+    assert source.read_bytes() == original
+
+
+@pytest.mark.parametrize("together", [True, False])
+def test_tiff_duplex_uses_original_page_numbers_and_file_sides(win, app, tmp_path, together):
+    front, back = ("red", "green", "blue"), ("white", "yellow")
+    if together:
+        sources = [scans(tmp_path, "全部", front + back)]
+    else:
+        sources = [scans(tmp_path, "背面", back), scans(tmp_path, "正面", front)]
+    win.dispatch([str(p) for p in sources], "pdf")
+    view = win.pdf
+    view.folder.setText(str(tmp_path))
+    original = view.plan()
+
+    def pair(dialog):
+        if not together:
+            assert dialog.front.currentIndex() == 1
+        assert dialog.preview.item(0, 0).text() == "原第 1 页"
+        assert dialog.preview.item(0, 1).text() == ("原第 5 页" if together else "原第 2 页")
+        assert dialog.preview.item(2, 1).text() == "无背面"
+        dialog.apply.click()
+
+    choose_action(view, "双面扫描排序…", pair)
+    view.undo_btn.click()
+    assert view.plan() == original
+    view.redo_btn.click()
+    (output,) = saved_files(win, app, view.save_btn)
+    with fitz.open(output) as doc:
+        assert [page.get_pixmap().pixel(10, 10) for page in doc] == [
+            (255, 0, 0), (255, 255, 0), (0, 128, 0), (255, 255, 255), (0, 0, 255)
         ]

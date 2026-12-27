@@ -135,6 +135,7 @@ class PDFView(QWidget):
         self.items = []
         self.thumbs = {}
         self.photo_rows = set()
+        self.tiff_rows = set()
         self.ink = []
         self.marked_pages = set()
         self.cached = None
@@ -596,14 +597,15 @@ class PDFView(QWidget):
         if self.pages.count() < 2:
             return
         original = self.plan()
-        if all(self.items[ref[0]]["kind"] != "pdf" for ref in original):
+        sources = {ref[0] for ref in original}
+        if all(self.items[i]["kind"] != "pdf" and self.items[i]["count"] == 1 for i in sources):
             sides = [original]
         else:
             groups = {}
             for ref in original:
                 groups.setdefault(ref[0], []).append(ref)
             if len(groups) > 2:
-                return self.host.message("请使用一叠图片、一份合扫 PDF，或正面和背面各一个文件。")
+                return self.host.message("请使用一叠单页图片、一份合扫文件，或正面和背面各一个文件。")
             sides = [groups[i] for i in sorted(groups)]
         dialog = DuplexDialog(self, sides)
         if dialog.exec():
@@ -735,12 +737,16 @@ class PDFView(QWidget):
         if scoped or self.renumber:
             if self.renumber:
                 self.photo_rows.clear()
+                self.tiff_rows.clear()
             for i in range(total):
                 item = self.pages.item(i)
                 if scoped and self.marked(item):
                     marked.append(i + 1)
                 if self.renumber:
-                    if self.items[item.data(Qt.UserRole)[0]]["kind"] != "pdf":
+                    kind = self.items[item.data(Qt.UserRole)[0]]["kind"]
+                    if kind == "tiff":
+                        self.tiff_rows.add(i)
+                    elif kind != "pdf":
                         self.photo_rows.add(i)
                     title = f"第 {i + 1} 页"
                     if item.text() != title:
@@ -776,8 +782,14 @@ class PDFView(QWidget):
         warnings = []
         if only and not n:
             warnings.append("请在左侧选择要保存的页面。")
-        if self.photo_rows and (not only or self.photo_rows & rows):
-            warnings.append("图片按 144 dpi 放入，每张一页，多帧只取首帧。")
+        photos = self.photo_rows & rows if only else self.photo_rows
+        scans = self.tiff_rows & rows if only else self.tiff_rows
+        if photos or scans:
+            warnings.append("图片按 144 dpi 放入。")
+            if scans:
+                warnings.append("TIFF 逐页处理。")
+            if photos:
+                warnings.append("动图只取首帧。")
         if self.pw and (not editing or self.protect.currentIndex() == 2):
             warnings.append("保存后无需密码即可打开。")
         if editing and self.searchable.isChecked():

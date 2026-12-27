@@ -44,7 +44,7 @@ def pdf_thumbnails(paths, opts, work, progress):
             )
             item = source_info(path, kind)
             doc = pdf.opened(stack, path, opts.get("pw", "")) if kind == "pdf" else None
-            item["count"] = len(doc) if doc is not None else 1
+            item["count"] = len(doc) if doc is not None else images.page_count(path, kind, remaining - total)
             item["locked"] = doc is not None and bool((doc.metadata or {}).get("encryption"))
             total += item["count"]
             require(
@@ -54,17 +54,17 @@ def pdf_thumbnails(paths, opts, work, progress):
             rows.append(item)
             docs.append(doc)
         done = 0
+        reader = images.PageReader(stack)
         for i, doc in enumerate(docs):
-            if doc is None:
-                # Decode just one photo at a time, without encoding a full PDF for its thumbnail.
-                im = images.load(paths[i], rows[i]["kind"])
-                im.thumbnail((155, 205))
-                images.light(im).save(work / f"{i}-0.png")
-                done += 1
-                progress(95 * done // total)
-                continue
-            for j, page in enumerate(doc):
-                pdf.render(page, width=155, height=205).save(work / f"{i}-{j}.png")
+            for j in range(rows[i]["count"]):
+                if doc is None:
+                    # Decode only one image page at a time, without building a PDF.
+                    im = reader.read(paths[i], rows[i]["kind"], j)
+                    im.thumbnail((155, 205))
+                    thumb = images.light(im)
+                else:
+                    thumb = pdf.render(doc[j], width=155, height=205)
+                thumb.save(work / f"{i}-{j}.png")
                 done += 1
                 progress(95 * done // total)
     return {"items": rows}
@@ -161,11 +161,15 @@ def probe(paths, opts, work, progress):
                 im.save(work / "image.png", compress_level=1)
             elif mode in ("preview", "page") and k in PDF_INPUTS:
                 with ExitStack() as stack:
-                    d = pdf.opened(stack, path, opts.get("pw", ""), kind=k)
-                    item["count"] = len(d)
+                    index = opts.get("page", 0)
+                    if k in IMAGE:
+                        item["count"] = images.page_count(path, k, MAX_WORKSPACE_PAGES)
+                        require(0 <= index < min(item["count"], MAX_WORKSPACE_PAGES), "图片页码超出范围")
+                    d = pdf.opened(stack, path, opts.get("pw", ""), kind=k, page=index)
+                    item.setdefault("count", len(d))
                     item["locked"] = bool((d.metadata or {}).get("encryption"))
                     if mode == "page":
-                        page = d[opts.get("page", 0)]
+                        page = d[0 if k in IMAGE else index]
                         changes = opts.get("changes", {})
                         pdf.apply_page(
                             page,

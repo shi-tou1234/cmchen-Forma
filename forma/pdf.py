@@ -13,10 +13,10 @@ from . import images
 from .core import IMAGE, MAX_PAGES, PDF_EXPORTS, TESS, check_pixels, detect, require, split_ranges
 
 
-def opened(stack, path, pw="", *, kind="pdf"):
+def opened(stack, path, pw="", *, kind="pdf", page=0):
     if kind in IMAGE:
         doc = stack.enter_context(fitz.open())
-        add_image(doc, images.load(path, kind), kind, {})
+        add_image(doc, images.PageReader(stack).read(path, kind, page), kind, {})
         return doc
     doc = stack.enter_context(fitz.open(path, filetype="pdf"))
     if doc.needs_pass or (doc.metadata or {}).get("encryption"):
