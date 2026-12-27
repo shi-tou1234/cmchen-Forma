@@ -182,3 +182,43 @@ def test_tiff_duplex_uses_original_page_numbers_and_file_sides(win, app, tmp_pat
         assert [page.get_pixmap().pixel(10, 10) for page in doc] == [
             (255, 0, 0), (255, 255, 0), (0, 128, 0), (255, 255, 255), (0, 0, 255)
         ]
+
+
+def test_group4_scans_are_searchable_and_split_in_selected_order(tmp_path):
+    src = tmp_path / "传真.tif"
+    sheets = []
+    for number in (2026, 3478):
+        with fitz.open() as doc:
+            page = doc.new_page(width=420, height=300)
+            page.insert_text((40, 100), f"FORM {number}", fontsize=42)
+            page.insert_text((40, 166), "中文测试", fontname="china-s", fontsize=36)
+            pix = page.get_pixmap(dpi=144, colorspace=fitz.csGRAY)
+            sheets.append(Image.frombytes("L", (pix.width, pix.height), pix.samples).convert("1"))
+    sheets[0].save(src, compression="group4", save_all=True, append_images=sheets[1:])
+    job = dict(paths=[src], folder=str(tmp_path), name="换序", target="split")
+    pages = [[0, 1, 0], [0, 0, 0]]
+    plain = run(dict(job, options={"pages": pages}))
+    searchable = run(dict(job, options={"pages": pages, "searchable": True}))
+    assert "新增文字层 2 页" in searchable["note"]
+    for a, b, number in zip(plain["paths"], searchable["paths"], ("3478", "2026"), strict=True):
+        with fitz.open(a) as before, fitz.open(b) as after:
+            assert not before[0].get_text().strip()
+            assert after[0].search_for(number) and after[0].search_for("中文")
+            assert after[0].get_pixmap().samples == before[0].get_pixmap().samples
+
+
+def test_tiff_exif_orientation_is_applied_once_per_page(tmp_path):
+    import numpy as np
+    import tifffile
+
+    src = tmp_path / "方向.tif"
+    pixels = np.zeros((30, 60, 3), dtype=np.uint8)
+    pixels[:15, :30, 0] = 255
+    with tifffile.TiffWriter(src) as out:
+        for orientation in (1, 6, 3, 8):
+            out.write(pixels, photometric="rgb", extratags=[(274, "H", 1, orientation, False)])
+    outputs = run(dict(paths=[src], target="frames", folder=str(tmp_path), name="方向"))["paths"]
+    for path, corner in zip(outputs, ((2, 2), (28, 2), (58, 28), (2, 58)), strict=True):
+        with Image.open(path) as image:
+            assert image.getpixel(corner)[:3] == (255, 0, 0)
+            assert image.getexif().get(274, 1) == 1
