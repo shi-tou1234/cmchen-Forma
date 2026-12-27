@@ -72,6 +72,23 @@ def test_bad_quotes_keep_original_text_instead_of_showing_merged_rows(tmp_path):
     assert "原文" in item["sample_error"]
 
 
+@pytest.mark.parametrize(
+    "delimiter,rows",
+    [
+        (";", [["编码", "标题", "备注"], ["a", "a", "换行\n和文字"], ["项目\t", "2020", "三天"]]),
+        ("\t", [["编码", "甲", "乙", "丙"], ["三天", "2020", " 001", "项目\t"], ["1,25", "1,25", "", "无"]]),
+        (";", [["编号", "项目"], ["001", "上,中,下"], ["002", "两行\n三列\t\t"]]),
+        (",", [["编号", "内容"], ["001", '含"引号"\n和;标记'], ["002", "一行\n二行\n三行"]]),
+    ],
+)
+def test_separator_detection_checks_record_widths_instead_of_physical_lines(tmp_path, delimiter, rows):
+    path = tmp_path / "现场采集.csv"
+    with path.open("w", encoding="utf-8-sig", newline="") as stream:
+        csv.writer(stream, delimiter=delimiter).writerows(rows)
+    item = execute(preview_csv(path), tmp_path)["items"][0]
+    assert item["delimiter"] == delimiter and item["sample"]["rows"] == rows
+
+
 def test_csv_preview_refuses_missing_replaced_or_modified_files(tmp_path):
     src = tmp_path / "移动.csv"
     job = preview_csv(src)

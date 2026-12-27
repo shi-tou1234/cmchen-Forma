@@ -3,8 +3,9 @@
 import csv
 import io
 import zipfile
+from collections import Counter
 from contextlib import closing, contextmanager
-from itertools import chain, repeat
+from itertools import chain, islice, repeat
 
 from defusedxml import ElementTree as ET
 
@@ -13,6 +14,7 @@ from .core import MAX_PACK_FILES, require
 MAX_CELLS = 5_000_000
 MAX_ROWS = 1_048_576
 MAX_COLUMNS = 16_384
+DELIMITERS = (",", ";", "\t")
 
 
 def worksheet_info(src):
@@ -158,14 +160,33 @@ def preview_sheet(src, number):
         return dict(data, title=sheet.title[:160], number=number, count=len(sheets))
 
 
+def guess_delimiter(text):
+    """Score whole records, including quoted newlines. Prefer comma on a tie."""
+    sample = text[:8192]
+
+    def score(delimiter):
+        widths = []
+        with io.StringIO(sample, newline="") as stream:
+            rows = csv.reader(stream, delimiter=delimiter, strict=True)
+            try:
+                widths.extend(len(row) for row in islice(rows, 40) if row)
+            except csv.Error:
+                # The sample may end inside a quoted value.
+                pass
+        counts = Counter(n for n in widths if n > 1)
+        if not counts:
+            return 0, False, 0
+        matches = max(counts.values())
+        return matches / len(widths), counts[widths[0]] == matches, matches
+
+    return max(DELIMITERS, key=score)
+
+
 def preview_csv(text, delimiter=None):
     """Read only the first records. Never evaluate formulas or modify the CSV."""
     if delimiter is None:
-        try:
-            delimiter = csv.Sniffer().sniff(text[:4096], delimiters=",;\t").delimiter
-        except csv.Error:
-            delimiter = ","
-    require(delimiter in (",", ";", "\t"), "请选择逗号、分号或制表符作为分隔符。")
+        delimiter = guess_delimiter(text)
+    require(delimiter in DELIMITERS, "请选择逗号、分号或制表符作为分隔符。")
     data = dict(delimiter=delimiter, more_text=len(text) > 30_000)
     try:
         with io.StringIO(text, newline="") as stream:
