@@ -40,6 +40,7 @@ from .core import (
     DATA,
     ENGINES,
     IMAGE,
+    IMAGE_SUFFIXES,
     MAX_PACK_FILES,
     MAX_PAGES,
     MAX_WORKSPACE_PAGES,
@@ -1341,7 +1342,7 @@ class Tasks(QWidget):
             return
         paths = r["paths"]
         path = paths[0]
-        if len(paths) > 1 and all(p.lower().endswith((".png", ".jpg", ".jpeg", ".webp")) for p in paths):
+        if all(p.lower().endswith(IMAGE_SUFFIXES) for p in paths):
             return preview_images(self, series=paths)
         series = paths if r.get("split") else ()
         if len(paths) > 1 and (not series or not Path(path).is_file()):

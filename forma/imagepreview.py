@@ -15,7 +15,8 @@ class ImagePreview(ResultPreview):
     def __init__(self, parent, data=None, *, series=()):
         super().__init__(parent, series)
         layout = box(self, m=14, g=9)
-        if series:
+        self.position = None
+        if len(series) > 1:
             self.files = combo([Path(path).name for path in series])
             self.files.setAccessibleName("按文件名切换图片")
             self.files.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -32,7 +33,7 @@ class ImagePreview(ResultPreview):
             self.files.currentIndexChanged.connect(lambda i: self.position.setValue(i + 1))
             self.position.valueChanged.connect(self.change)
         else:
-            self.path = data["items"][0]["path"]
+            self.path = series[0] if series else data["items"][0]["path"]
             name = Path(self.path).name
             self.setWindowTitle("结果预览  ·  " + name)
             self.name = Elided(name)
@@ -64,11 +65,13 @@ class ImagePreview(ResultPreview):
         for key, button in [("Ctrl+-", shrink), ("Ctrl+0", self.fit), ("Ctrl+=", grow), ("Ctrl++", grow)]:
             QShortcut(QKeySequence(key), self, activated=button.click)
         QShortcut(QKeySequence("F5"), self.retry, activated=self.retry.click)
-        self.setup_navigation(self.position if series else None)
-        if series:
+        self.setup_navigation(self.position)
+        if self.position:
             self.change(1)
-        else:
+        elif data:
             self.display(data)
+        else:
+            self.read_image()
 
     def change(self, number):
         self.path = self.series[number - 1]
@@ -78,8 +81,12 @@ class ImagePreview(ResultPreview):
         self.setWindowTitle("结果预览  ·  " + name)
         self.previous.setEnabled(number > 1)
         self.next.setEnabled(number < len(self.series))
+        self.read_image()
+
+    def read_image(self):
         self.set_feedback(loading=True)
-        self.status.setText(f"正在读取第 {number} 张图片…")
+        name = f"第 {self.position.value()} 张图片" if self.position else "图片"
+        self.status.setText(f"正在读取{name}…")
         self.schedule()
 
     def set_feedback(self, *, loading=False, error=False):
@@ -92,7 +99,9 @@ class ImagePreview(ResultPreview):
 
     def load_error(self, message):
         self.set_feedback(error=True)
-        self.problem.setText(f"第 {self.position.value()} 张暂时无法预览")
+        self.problem.setText(
+            f"第 {self.position.value()} 张暂时无法预览" if self.position else "暂时无法预览这张图片"
+        )
         if "已变更" in message:
             message = "图片已变更。重新读取将显示原位置的新文件。"
         super().load_error(message)
@@ -100,7 +109,7 @@ class ImagePreview(ResultPreview):
     def reload(self):
         # A replacement must not silently take the place of a viewed result.
         self.mtimes.pop(self.path, None)
-        self.change(self.position.value())
+        self.read_image()
 
     def preview_options(self):
         return dict(image_only=True)

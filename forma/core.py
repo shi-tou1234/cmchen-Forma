@@ -20,6 +20,8 @@ HEIF = HOME / "HEIF/HEIF.exe" if getattr(sys, "frozen", False) else HOME / "heif
 if not HEIF.is_file():
     RASTER = [k for k in RASTER if k not in ("heic", "heif")]
 IMAGE = RASTER + "svg psd psb raw".split()
+RAW_EXTENSIONS = ("dng", "arw", "cr2", "cr3", "nef", "raf", "rw2", "orf", "pef")
+IMAGE_SUFFIXES = tuple("." + k for k in (*IMAGE, "jpeg", "tif", *RAW_EXTENSIONS) if k != "raw")
 PDF_INPUTS = frozenset([*IMAGE, "pdf"])
 PDF_EXPORTS = ("pdf", "merge", "split")
 WORD = "doc docx odt rtf txt html md".split()
@@ -419,9 +421,7 @@ def detect(p):
         return "rtf"
     if b.startswith(b"8BPS"):
         return "psb" if b[4:6] == b"\0\2" else "psd"
-    if ext in ("dng", "arw", "cr2", "cr3", "nef", "raf", "rw2", "orf", "pef") and b.startswith(
-        (b"II", b"MM", b"FUJIFILM", b"\0\0\0")
-    ):
+    if ext in RAW_EXTENSIONS and b.startswith((b"II", b"MM", b"FUJIFILM", b"\0\0\0")):
         return "raw"
     if b[4:8] == b"ftyp":
         if b"avif" in b[:64] or b"avis" in b[:64]:
