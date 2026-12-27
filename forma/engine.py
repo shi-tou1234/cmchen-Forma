@@ -165,12 +165,11 @@ def probe(paths, opts, work, progress):
                 after.thumbnail((1360, 960))
                 after.save(work / "after.png", compress_level=1)
             elif mode in ("image", "preview") and k in IMAGE:
-                im = images.load(path, k, details=item)
-                item["dims"] = list(im.size)
                 if mode == "preview":
-                    im.thumbnail((1300, 1000))
-                    im.info.pop("exif", None)
+                    im = images.preview(path, k, item)
                 else:
+                    im = images.load(path, k, details=item)
+                    item["dims"] = list(im.size)
                     item["meta"] = images.metadata(im)
                     require(
                         im.width * im.height <= 24_000_000, "编辑画布上限 2400 万像素，先用转换页缩小图片"

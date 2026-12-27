@@ -83,6 +83,39 @@ def test_image_series_probe_rejects_replaced_files_and_missing_results(tmp_path)
         run(job)
 
 
+@pytest.mark.parametrize("moved, message", [(True, "图片已移动"), (False, "图片已变更")])
+def test_image_changed_during_decode_never_reaches_the_preview(tmp_path, monkeypatch, moved, message):
+    from forma import images
+
+    path = tmp_path / "扫描.png"
+    Image.new("RGB", (128, 172), "green").save(path)
+    job = dict(paths=[path], target="probe", options=dict(view="preview", image_only=True))
+    job["mtimes"] = [path.stat().st_mtime_ns]
+    load = images.load
+
+    def replace_after_loading(*args, **kwargs):
+        image = load(*args, **kwargs)
+        if moved:
+            path.rename(tmp_path / "原图.png")
+        else:
+            Image.new("RGB", (12, 18), "blue").save(path)
+        return image
+
+    monkeypatch.setattr(images, "load", replace_after_loading)
+    with pytest.raises(ValueError, match=message):
+        execute(job, tmp_path)
+    assert not (tmp_path / "image.png").exists()
+
+
+def test_unreadable_image_uses_a_short_recovery_message(tmp_path):
+    path = tmp_path / "无效.png"
+    path.write_bytes(b"\x89PNG\r\n\x1a\n")
+    job = dict(paths=[path], target="probe", options=dict(view="preview", image_only=True))
+    with pytest.raises(ValueError, match="图片.*(不完整|损坏|无法读取)"):
+        execute(job, tmp_path)
+    assert not (tmp_path / "image.png").exists()
+
+
 def test_single_history_image_recovers_in_place_and_rejects_non_image(win, app, tmp_path, monkeypatch):
     from forma import ui
 
