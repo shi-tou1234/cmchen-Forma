@@ -3,11 +3,10 @@
 from bisect import bisect_left, bisect_right
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer
-from PySide6.QtGui import QColor, QKeySequence, QPixmap, QShortcut
+from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QComboBox,
-    QDialog,
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
@@ -17,24 +16,20 @@ from PySide6.QtWidgets import (
 )
 
 from .pdfview import Sheet
-from .widgets import Worker, box, btn, combo, focus_input, lbl, open_folder, row, spin
+from .resultpreview import ResultPreview
+from .widgets import box, btn, combo, focus_input, lbl, open_folder, row, spin
 
 
-class PDFPreview(QDialog):
+class PDFPreview(ResultPreview):
     def __init__(self, parent, data, *, series=()):
         super().__init__(parent)
         item = data["items"][0]
         self.path = item["path"]
-        self.mtimes = {}
         self.series = series
         self.pw = data["pw"]
         self.term = ""
         self.matches = []
         self.setWindowTitle("结果预览  ·  " + Path(self.path).name)
-        self.worker = None
-        self.delay = QTimer(self)
-        self.delay.setSingleShot(True)
-        self.delay.timeout.connect(self.load)
         layout = box(self, m=14, g=9)
         if series:
             index = next((i for i, p in enumerate(series) if Path(p) == Path(self.path)), 0)
@@ -223,54 +218,28 @@ class PDFPreview(QDialog):
 
     def request(self):
         self.navigation()
-        self.sheet.hide()
         if self.text_btn.isChecked():
             self.clear_text()
             self.transcript.setPlaceholderText("正在读取本页文字…")
         self.status.setText("正在查找…" if self.matches is None else f"正在读取第 {self.page.value()} 页…")
-        if self.worker:
-            self.worker.stop.set()
-        self.delay.start(80)
+        self.schedule()
 
-    def load(self):
-        if self.worker:
-            return
-        job = dict(
-            paths=[self.path],
-            target="probe",
-            options=dict(
-                view="preview",
-                pdf_only=True,
-                include_text=self.text_btn.isChecked(),
-                page=self.page.value() - 1,
-                pw=self.pw,
-                query=self.term,
-                find=self.matches is None,
-            ),
+    def preview_options(self):
+        return dict(
+            pdf_only=True,
+            include_text=self.text_btn.isChecked(),
+            page=self.page.value() - 1,
+            pw=self.pw,
+            query=self.term,
+            find=self.matches is None,
         )
-        if self.path in self.mtimes:
-            job["mtimes"] = [self.mtimes[self.path]]
-        self.worker = Worker(job, 60)
-        self.worker.finished.connect(self.loaded)
-        self.worker.start()
 
-    def loaded(self):
-        task, self.worker = self.worker, None
-        if not task:
-            return
-        if task.stop.is_set():
-            if not self.delay.isActive():
-                self.load()
-            return
-        if task.error:
-            self.status.setText(task.error[:160])
-            self.transcript.setPlaceholderText("未读取到本页文字。")
-            return
-        self.display(task.result)
+    def load_error(self, message):
+        super().load_error(message)
+        self.transcript.setPlaceholderText("未读取到本页文字。")
 
     def display(self, result):
         info = result["items"][0]
-        self.mtimes[self.path] = info["mtime"]
         if "matches" in info:
             self.matches = info["matches"]
         with QSignalBlocker(self.page):
@@ -278,14 +247,9 @@ class PDFPreview(QDialog):
             self.page.setValue(info["page"] + 1)
             self.page.setEnabled(True)
         self.total.setText(f"/ {info['count']} 页")
-        pm = QPixmap()
-        pm.loadFromData(result["previews"]["image"])
-        self.sheet.display(pm)
-        self.sheet.show()
+        self.show_image(result)
         self.display_text(info)
         self.navigation()
-        self.scroll.verticalScrollBar().setValue(0)
-        self.scroll.horizontalScrollBar().setValue(0)
         text = f"第 {self.page.value()} 页  ·  Page Up / Page Down 翻页"
         if self.term and self.matches:
             text = f"匹配 {len(self.matches)} 页"
@@ -296,11 +260,6 @@ class PDFPreview(QDialog):
         self.status.setText(text)
 
     def done(self, result):
-        self.delay.stop()
-        if self.worker:
-            self.worker.stop.set()
-            self.worker.wait()
-            self.worker = None
         self.pw = ""
         self.clear_text()
         super().done(result)

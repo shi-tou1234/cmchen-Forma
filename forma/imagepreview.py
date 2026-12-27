@@ -2,15 +2,16 @@
 
 from pathlib import Path
 
-from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
-from PySide6.QtWidgets import QDialog, QPushButton, QScrollArea
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import QPushButton, QScrollArea
 
 from .core import size
 from .pdfview import Sheet
+from .resultpreview import ResultPreview
 from .widgets import Elided, box, btn, lbl, open_folder, row
 
 
-class ImagePreview(QDialog):
+class ImagePreview(ResultPreview):
     def __init__(self, parent, data):
         super().__init__(parent)
         info = data["items"][0]
@@ -44,9 +45,7 @@ class ImagePreview(QDialog):
     def display(self, data):
         info = data["items"][0]
         width, height = info["dims"]
-        pm = QPixmap()
-        pm.loadFromData(data["previews"]["image"])
-        self.sheet.display(pm)
+        pm = self.show_image(data)
         text = f"{info['kind'].upper()}  ·  {width} × {height} 像素  ·  {size(info['bytes'])}"
         if info.get("animated"):
             text += "  ·  仅预览第一页" if info["kind"] == "tiff" else "  ·  仅预览首帧"
