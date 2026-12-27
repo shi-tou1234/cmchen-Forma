@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-from .notice import report_import
 from .sources import file_version
 
 
@@ -31,9 +30,37 @@ def partition(items, incoming):
     return added, repeated, changes
 
 
-def finish_import(page, errors, repeated, changes):
-    if not changes:
-        return report_import(page, errors, repeated)
+def skipped_names(duplicates):
+    return [f"{Path(item['path']).name} · 重复文件，已跳过" for item in duplicates]
+
+
+def report_import(page, errors, duplicates=(), changes=()):
+    """A skipped duplicate must not hide a failed read, or vice versa."""
+    if changes:
+        return offer_updates(page, changes, errors, duplicates)
+    if not duplicates:
+        if errors:
+            title = errors[0] if len(errors) == 1 else f"{len(errors)} 个文件未能打开"
+            page.host.message(title, details="\n".join(errors))
+        return
+
+    def include():
+        page.loaded({"items": duplicates}, allow_duplicates=True)
+        report_import(page, errors)
+
+    title = f"已跳过 {len(duplicates)} 个重复文件"
+    details = ""
+    if errors:
+        title = f"未打开{len(errors)} · 重复{len(duplicates)}"
+        details = "\n".join([*errors, *skipped_names(duplicates)])
+    page.host.message(title, "仍然添加", include, details=details)
+    if errors:
+        tip = f"只添加跳过的 {len(duplicates)} 个重复文件"
+        page.host.notice_extra.setToolTip(tip)
+        page.host.notice_extra.setAccessibleDescription(tip)
+
+
+def offer_updates(page, changes, errors, repeated):
 
     def update():
         # The list can move or shrink while the notice is open. Only update
@@ -49,16 +76,18 @@ def finish_import(page, errors, repeated, changes):
         if errors or repeated:
             report_import(page, errors, repeated)
         elif targets:
-            page.host.message(f"已更新 {len(targets)} 行，请核对保存选项。", owner=page)
+            page.host.message(f"列表已更新 {len(targets)} 项，请核对保存选项。", owner=page)
         else:
             page.host.message("原来的文件已移出列表。")
 
     skipped = len(errors) + len(repeated)
     title = f"变更{len(changes)} · 跳过{skipped}" if skipped else f"{len(changes)} 个文件已变更"
-    lines = [f"{Path(item['path']).name} · 已变更，可原位更新 {len(rows)} 行" for item, rows in changes]
-    lines.extend(errors)
-    lines.extend(f"{Path(item['path']).name} · 重复文件，已跳过" for item in repeated)
-    page.host.message(title, "更新列表", update, timeout=0, details="\n".join(lines))
+    lines = []
+    for item, rows in changes:
+        note = "更新后保留原位置" if len(rows) == 1 else f"列表中的 {len(rows)} 处将一起更新"
+        lines.append(f"{Path(item['path']).name} · {note}")
+    details = "\n".join([*lines, *errors, *skipped_names(repeated)])
+    page.host.message(title, "更新列表", update, timeout=0, details=details, details_action="查看变更")
     tip = "保留原来的顺序和选择，只更新列表中已变更的文件"
     page.host.notice_extra.setToolTip(tip)
     page.host.notice_extra.setAccessibleDescription(tip)

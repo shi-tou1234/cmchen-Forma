@@ -67,8 +67,8 @@ from .errors import OUTPUT_FOLDER, FormaError, error_text
 from .slideoptions import SlideOptions
 from .slidepreview import SlidePreview
 from .motion import TAP, TRAVEL, Check, Counter, Indicator, Progress, Tween, color, transition
-from .imports import finish_import, partition
-from .notice import NoticeDetails, report_import
+from .imports import partition, report_import
+from .notice import NoticeDetails
 from .pdfoptions import SplitOptions, bookmark_option, searchable_option
 from .pdfview import PDFView
 from .sheetoptions import SheetOptions
@@ -648,7 +648,7 @@ class Convert(QWidget):
         if not allow_duplicates:
             valid, duplicates, changes = partition(self.items, valid)
             if not valid:
-                return finish_import(self, errors, duplicates, changes)
+                return report_import(self, errors, duplicates, changes)
             kinds = [it["kind"] for it in valid]
         selected = self.indices() if self.items else []
         if not self.items:
@@ -668,7 +668,7 @@ class Convert(QWidget):
             self.host.message("压缩图片需要选择图片。已列出这些文件可用的格式。")
         elif action and action != "compress" and action not in self.outputs and not self.awaiting_merge:
             self.host.message("这些文件无法直接完成此操作，已列出可以保存的格式。")
-        finish_import(self, errors, duplicates, changes)
+        report_import(self, errors, duplicates, changes)
 
     def refresh(self, selected=()):
         if self.host.notice_owner is self:
@@ -1889,8 +1889,8 @@ class Window(QMainWindow):
         ink = ("#ffb081" if dark else "#b24c22") if key == "error" else ("#8addbc" if dark else "#146553")
         return icon(key, ink)
 
-    def message(self, text, action="", fn=None, timeout=6500, details="", *, owner=None):
-        self.notice_details.reset(details)
+    def message(self, text, action="", fn=None, timeout=6500, details="", *, owner=None, details_action=None):
+        self.notice_details.reset(details, details_action)
         transition(self.bar, -4)
         self.notice_extra.setText(action if details else "")
         self.notice_extra.setToolTip("")

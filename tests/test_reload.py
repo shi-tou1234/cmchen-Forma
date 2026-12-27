@@ -31,6 +31,11 @@ def test_same_path_can_be_updated_in_place_or_left_unchanged(win, app, tmp_path,
     page.loaded(current)
     app.processEvents()
     assert "已变更" in win.notice_label.text() and win.notice_extra.text() == "更新列表"
+    assert win.notice_action.text() == "查看变更"
+    win.notice_action.click()
+    assert "保留原位置" in win.notice_details.toPlainText()
+    QTest.keyClick(win.notice_details, Qt.Key_Escape)
+    assert win.notice_action.text() == "查看变更"
     assert page.items == [old] and page.csv_input.options()
     win.notice_close.click()
     assert page.items == [old] and not win.notice_fn and page.csv_input.options()
@@ -45,6 +50,7 @@ def test_same_path_can_be_updated_in_place_or_left_unchanged(win, app, tmp_path,
     assert page.items[0] is not old and not page.csv_input.options()
     assert page.target.currentData() == "xlsx" and page.name.text() == "本周出库"
     assert page.restore.isVisible() and page.restore.text() == "撤销更新"
+    assert "已更新 1 项" in win.notice_label.text() and "行" not in win.notice_label.text()
     assert not win.tasks.rows and not win.notice_fn
     assert page.isAncestorOf(app.focusWidget())
     QTest.keyClick(app.focusWidget(), Qt.Key_Z, Qt.ControlModifier)
@@ -130,12 +136,13 @@ def test_update_follows_two_reordered_copies_and_keeps_failures_and_opt_in_dupli
     assert not win.dismiss.isActive() and win.notice_action.isVisible() and win.notice_extra.isVisible()
     win.notice_action.click()
     details = win.notice_details.toPlainText()
-    assert "年报.pdf" in details and "2 行" in details and "私人目录" not in details
+    assert "年报.pdf" in details and "2 处" in details and "私人目录" not in details
     assert "附录.pdf" in details and "重复" in details and "缺页.pdf" in details and "为空" in details
     win.notice_extra.click()
     assert page.items == [stable, fresh, fresh, extra]
     assert page.items[1] is not page.items[2] and page.indices() == [0]
     assert page.target.currentData() == "pdf" and win.notice_extra.text() == "仍然添加"
+    assert win.notice_action.text() == "查看原因"
     win.notice_extra.click()
     assert page.items == [stable, fresh, fresh, extra, stable] and page.indices() == [0]
     assert "缺页.pdf" in win.notice_details.reasons and "重复" not in win.notice_details.reasons
