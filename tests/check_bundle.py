@@ -121,6 +121,17 @@ def check_source_changes(root):
     current = run(job)["items"][0]
     assert run(dict(queued, **source_checks([current])))["paths"] == [str(output)]
     assert output.read_bytes() == path.read_bytes() == current["text"].encode()
+    if current["change_time"] is not None:
+        saved = output.read_bytes()
+        path.write_bytes(b"X" * len(saved))
+        os.utime(path, ns=(current["mtime"],) * 2)
+        try:
+            run(dict(queued, **source_checks([current])))
+        except ValueError as error:
+            assert "已变更" in str(error)
+        else:
+            raise AssertionError("In-place edit reused old queue entry")
+        assert output.read_bytes() == saved and not (root / "核对副本 (2).txt").exists()
     print("Source replacement and explicit reimport OK", flush=True)
 
 

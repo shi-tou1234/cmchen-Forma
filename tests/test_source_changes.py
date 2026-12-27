@@ -85,7 +85,8 @@ def test_same_file_edited_in_place_with_restored_size_and_mtime_is_rejected(tmp_
     assert run(probe)["items"][0]["text"] == "code-002"
 
 
-def test_ordinary_checks_remain_active_without_a_change_timestamp(tmp_path, monkeypatch):
+@pytest.mark.parametrize("same_size", [True, False])
+def test_ordinary_checks_remain_active_without_a_change_timestamp(tmp_path, monkeypatch, same_size):
     from forma import sources
 
     path = tmp_path / "样本.txt"
@@ -94,9 +95,27 @@ def test_ordinary_checks_remain_active_without_a_change_timestamp(tmp_path, monk
     item = source_info(path)
     job = dict(paths=[path], target="probe", options={"view": "preview", "text_only": True}, **source_checks([item]))
     assert engine.execute(job, tmp_path)["items"][0]["text"] == "first"
-    replace_preserving_time(path, b"longer")
+    if same_size:
+        if not item["file_id"]:
+            pytest.skip("filesystem does not expose file IDs")
+        replace_preserving_time(path, b"later")
+    else:
+        path.write_bytes(b"longer")
+        os.utime(path, ns=(item["mtime"],) * 2)
     with pytest.raises(ValueError, match="已变更"):
         engine.execute(job, tmp_path)
+
+
+def test_partial_metadata_lists_cannot_omit_the_second_source(tmp_path):
+    a, b = tmp_path / "一.txt", tmp_path / "二.txt"
+    a.write_bytes(b"one")
+    b.write_bytes(b"two")
+    attrs = source_checks([source_info(a), source_info(b)])
+    for field, values in attrs.items():
+        job = dict(paths=[a, b], target="pack", name="交接", **{field: values[:1]})
+        with pytest.raises(ValueError, match="变更"):
+            engine.execute(job, tmp_path)
+    assert not list(tmp_path.glob("*.zip"))
 
 
 @pytest.mark.parametrize("failure", [None, lambda *args: 0])
