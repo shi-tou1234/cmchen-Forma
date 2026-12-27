@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
 from forma.core import PDFOUT
+from forma.engine import execute
 from forma.jobs import run
 from test_pdf_preview import inspect_preview
 from test_ui import app as app, saved_files, wait_for, win as win
@@ -192,6 +193,60 @@ def test_only_requested_previews_return_bounded_local_bookmarks(tmp_path):
     assert item["bookmarks"][:2] == [[1, "章一 起点", 2], [2, "小节", 1]]
     assert len(item["bookmarks"]) == 3
     assert len(item["bookmarks"][-1][1]) <= 160 and item["bookmarks"][-1][1].endswith("…")
+
+
+def test_unreadable_outline_does_not_block_pages_and_only_fails_opted_in_export(tmp_path, monkeypatch):
+    source = pdf_file(tmp_path, "Damaged", 2, [[1, "标题", 2]])
+    original = source.read_bytes()
+
+    def unreadable(*args, **kwargs):
+        raise RecursionError("too deep")
+
+    monkeypatch.setattr(fitz.Document, "get_toc", unreadable)
+    preview = dict(paths=[source], target="probe", options=dict(view="preview", include_bookmarks=True))
+    item = execute(preview, tmp_path)["items"][0]
+    assert item["bookmarks"] == [] and item["bookmark_error"]
+    assert item["count"] == 2 and (tmp_path / "image.png").is_file()
+    job = dict(paths=[source], target="pdf", name="成品")
+    with pytest.raises(ValueError, match="关闭「保留 PDF 书签」"):
+        execute(dict(job, options={"bookmarks": True}), tmp_path)
+    assert not list(tmp_path.glob("output-*.pdf"))
+    assert execute(job, tmp_path)["files"] == [("output-0.pdf", "成品.pdf")]
+    assert source.read_bytes() == original
+
+
+def test_invalid_outline_pointer_does_not_block_pdf_import(tmp_path, monkeypatch):
+    source = pdf_file(tmp_path, "Test", 1, [])
+    lookup = fitz.Document.xref_get_key
+
+    def broken_key(doc, xref, key):
+        if key == "Outlines/First":
+            raise ValueError("invalid outline")
+        return lookup(doc, xref, key)
+
+    monkeypatch.setattr(fitz.Document, "xref_get_key", broken_key)
+    for options in ({}, {"view": "pdf"}):
+        info = execute(dict(paths=[source], target="probe", options=options), tmp_path)["items"][0]
+        assert info["count"] == 1 and not info["has_bookmarks"]
+
+
+def test_bookmark_titles_stay_plain_and_are_discarded_on_file_change(win, app, tmp_path):
+    source = pdf_file(tmp_path, "Original", 2, [[1, "<b>标题</b>", 1], [2, "同页标题", 1], [1, "下一节", 2]])
+
+    def inspect(dialog):
+        assert "<b>标题</b>" in dialog.bookmarks.currentText()
+        assert "<b>" not in dialog.bookmarks.toolTip()
+        assert "Ctrl + B" in dialog.bookmarks.toolTip()
+        dialog.bookmarks.setCurrentIndex(1)
+        assert "同页标题" in dialog.bookmarks.toolTip() and not dialog.delay.isActive()
+        source.write_bytes(b"changed")
+        dialog.next.click()
+        wait_for(app, lambda: "已变更" in dialog.status.text())
+        assert not dialog.sheet.isVisible()
+        assert not dialog.bookmarks.isVisible() and not dialog.bookmarks.count()
+        assert "标题" not in dialog.bookmarks.toolTip()
+
+    inspect_preview(win, source, inspect)
 
 
 def test_result_bookmarks_follow_search_jumps_and_clear_between_parts(win, app, tmp_path):

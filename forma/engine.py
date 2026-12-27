@@ -23,7 +23,6 @@ from .core import (
     reserve_name,
     safe_name,
 )
-from .pdfbookmarks import has_bookmarks
 
 
 def source_info(path, kind):
@@ -33,6 +32,7 @@ def source_info(path, kind):
 
 def pdf_thumbnails(paths, opts, work, progress):
     from . import images, pdf
+    from .pdfbookmarks import has_bookmarks
 
     # Validate the entire batch before spending time or disk space rendering it.
     remaining = min(MAX_WORKSPACE_PAGES, opts.get("remaining", MAX_WORKSPACE_PAGES))
@@ -109,6 +109,8 @@ def probe(paths, opts, work, progress):
             item = source_info(path, k)
             if not mode and k == "pdf":
                 import pymupdf
+
+                from .pdfbookmarks import has_bookmarks
 
                 with pymupdf.open(path, filetype="pdf") as pdf_file:
                     item["locked"] = bool(

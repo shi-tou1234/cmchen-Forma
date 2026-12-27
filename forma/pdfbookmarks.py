@@ -1,12 +1,19 @@
 """Rebuild page bookmarks without copying actions or source file paths."""
 
+import pymupdf as fitz
+
 from .core import MAX_PAGES
+
+OUTLINE_ERRORS = (ValueError, RuntimeError, IndexError, TypeError, fitz.mupdf.FzErrorBase)
 
 
 def has_bookmarks(doc):
     # A PDF can have an empty Outlines dictionary. Avoid reading every title
     # merely to decide whether an export option is relevant.
-    return doc.xref_get_key(doc.pdf_catalog(), "Outlines/First")[0] in ("xref", "dict")
+    try:
+        return doc.xref_get_key(doc.pdf_catalog(), "Outlines/First")[0] in ("xref", "dict")
+    except OUTLINE_ERRORS:
+        return False
 
 
 def remap(rows, mapping):
@@ -26,8 +33,13 @@ def preview_bookmarks(doc, item):
     labels = item["bookmarks"] = []
     if not has_bookmarks(doc):
         return
+    try:
+        rows = doc.get_toc()
+    except OUTLINE_ERRORS:
+        item["bookmark_error"] = True
+        return
     pages = {n: n for n in range(1, len(doc) + 1)}
-    for level, title, page in remap(doc.get_toc(), pages):
+    for level, title, page in remap(rows, pages):
         if len(labels) >= MAX_PAGES:
             item["bookmarks_truncated"] = True
             break
@@ -54,10 +66,16 @@ class Bookmarks:
             if source not in self.outlines:
                 # The simple form contains only level, title and a local page
                 # number. External actions have no positive page to map.
-                self.outlines[source] = self.inputs[source].get_toc()
+                try:
+                    self.outlines[source] = self.inputs[source].get_toc()
+                except OUTLINE_ERRORS as exc:
+                    raise ValueError("无法读取书签，请关闭「保留 PDF 书签」后重试。") from exc
             result.extend(remap(self.outlines[source], mapping))
         if result:
-            doc.set_toc(result)
+            try:
+                doc.set_toc(result)
+            except OUTLINE_ERRORS as exc:
+                raise ValueError("无法写入书签，请关闭「保留 PDF 书签」后重试。") from exc
             self.count += len(result)
 
     def summary(self):
