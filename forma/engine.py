@@ -32,6 +32,7 @@ def source_info(path, kind):
 
 def pdf_thumbnails(paths, opts, work, progress):
     from . import images, pdf
+    from .pdfbookmarks import has_bookmarks
 
     # Validate the entire batch before spending time or disk space rendering it.
     remaining = min(MAX_WORKSPACE_PAGES, opts.get("remaining", MAX_WORKSPACE_PAGES))
@@ -48,6 +49,8 @@ def pdf_thumbnails(paths, opts, work, progress):
             doc = pdf.opened(stack, path, opts.get("pw", "")) if kind == "pdf" else None
             item["count"] = len(doc) if doc is not None else images.page_count(path, kind, remaining - total)
             item["locked"] = doc is not None and bool((doc.metadata or {}).get("encryption"))
+            if doc is not None:
+                item["has_bookmarks"] = has_bookmarks(doc)
             total += item["count"]
             require(
                 total <= remaining,
@@ -93,7 +96,7 @@ def probe(paths, opts, work, progress):
     if mode == "pdf":
         return pdf_thumbnails(paths, opts, work, progress)
     cover = not mode and opts.get("cover") and len(paths) == 1
-    if mode:
+    if mode and mode != "sheet":
         from . import images, pdf
     for i, path in enumerate(paths):
         progress(int(i / len(paths) * 90))
@@ -104,8 +107,14 @@ def probe(paths, opts, work, progress):
             if opts.get("image_only"):
                 require(k in IMAGE, "此文件已不是图片，请检查所在目录。")
             item = source_info(path, k)
+            if not mode and k == "xlsx":
+                from .sheets import worksheet_info
+
+                item.update(worksheet_info(path))
             if not mode and k == "pdf":
                 import pymupdf
+
+                from .pdfbookmarks import has_bookmarks
 
                 with pymupdf.open(path, filetype="pdf") as pdf_file:
                     item["locked"] = bool(
@@ -113,6 +122,7 @@ def probe(paths, opts, work, progress):
                     )
                     if not item["locked"]:
                         item["count"] = len(pdf_file)
+                        item["has_bookmarks"] = has_bookmarks(pdf_file)
                         if cover and 0 < len(pdf_file) <= MAX_PAGES:
                             save_cover(work, path, k, pdf_file)
             if not mode and k in ("png", "jpg", "gif", "webp", "bmp", "tiff", "avif", "ico"):
@@ -132,7 +142,12 @@ def probe(paths, opts, work, progress):
                         item["count"] = tiff_count(header)
             if cover and (item.get("dims") or k == "svg"):
                 save_cover(work, path, k)
-            if mode == "compare" and k in IMAGE:
+            if mode == "sheet":
+                from .sheets import preview_sheet
+
+                require(k == "xlsx", "工作表预览只支持 XLSX 文件。")
+                item["sample"] = preview_sheet(path, opts.get("sheet", 1))
+            elif mode == "compare" and k in IMAGE:
                 fmt = opts["format"]
                 require(fmt in ("jpg", "webp", "avif", "heic", "heif"), "此格式不支持压缩对比")
                 settings = opts["settings"]

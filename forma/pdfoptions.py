@@ -14,6 +14,12 @@ def searchable_option():
     return control
 
 
+def bookmark_option():
+    control = Check("保留 PDF 书签")
+    control.setToolTip("只保留指向本份页面的书签标题和层级，按新页码定位。不会复制外部链接。")
+    return control
+
+
 class SplitOptions(QWidget):
     changed = Signal()
 

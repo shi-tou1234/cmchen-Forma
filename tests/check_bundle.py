@@ -1,6 +1,7 @@
 """Windows smoke test of the actual portable EXE. Invoke from repo root."""
 
 import argparse
+import csv
 import subprocess
 import sys
 import tempfile
@@ -95,6 +96,36 @@ def check_tiff(root):
     print("Group 4 TIFF thumbnails, PNG pages and PDF OK", flush=True)
 
 
+def check_sheets(root):
+    source = root / "年度登记.xlsx"
+    book = Workbook()
+    book.active.append(["不要导出"])
+    book.active.sheet_state = "veryHidden"
+    for month in range(1, 13):
+        sheet = book.create_sheet(f"{month} 月")
+        for row in range(120):
+            sheet.append([f"{month:02}{row:03}", "复核,记录\n下一行", -row, "=2+2"])
+    book.active = 3
+    book.save(source)
+    original = source.read_bytes()
+    job = dict(paths=[source], name="登记", folder=str(root))
+    info = run(dict(job, target="probe"))["items"][0]
+    assert info["worksheets"] == [f"{i} 月" for i in range(1, 13)] and info["hidden_sheets"] == 1
+    preview = run(dict(job, target="probe", options=dict(view="sheet", sheet=12)))["items"][0]["sample"]
+    assert preview["more_rows"] and len(preview["rows"]) == 100
+    assert preview["rows"][99] == ["12099", "复核,记录\n下一行", "-99", ""]
+    (first,) = run(dict(job, target="csv"))["paths"]
+    outputs = run(dict(job, target="csv", options=dict(csv_sheets="all")))["paths"]
+    assert len(outputs) == 12 and Path(first).read_bytes() == Path(outputs[0]).read_bytes()
+    for month, path in enumerate(outputs, 1):
+        assert Path(path).name == f"登记-{month:04}.csv"
+        with Path(path).open(encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.reader(stream))
+        assert rows == [[f"{month:02}{row:03}", "复核,记录\n下一行", str(-row), ""] for row in range(120)]
+    assert source.read_bytes() == original
+    print("XLSX sample and 12 visible CSVs OK", flush=True)
+
+
 def check(exe, root):
     def convert(p, t, **opts):
         start = time.monotonic()
@@ -111,6 +142,7 @@ def check(exe, root):
         with Image.open(convert(src, t)) as im:
             im.load()
     check_tiff(root)
+    check_sheets(root)
     if (exe.parent / "HEIF/HEIF.exe").exists():
         heic = convert(src, "heic")
         assert Image.open(heic).size == (256, 180)
@@ -132,38 +164,51 @@ def check(exe, root):
     scan = convert(src, "pdf")
     text = convert(scan, "txt", ocr=1).read_text(encoding="utf-8")
     assert "2026" in text and "中文" in text.replace(" ", "")
-    searchable = convert(scan, "pdf", searchable=True)
+    marked = root / "带书签的扫描件.pdf"
+    with fitz.open(scan) as doc:
+        doc.set_toc([
+            [1, "网页", -1, {"kind": fitz.LINK_URI, "uri": "https://example.invalid/"}],
+            [2, "中文表单", 1],
+        ])
+        doc.save(marked)
+    searchable = convert(marked, "pdf", searchable=True, bookmarks=True)
     with fitz.open(scan) as original, fitz.open(searchable) as result:
         assert result[0].search_for("2026") and result[0].search_for("中文")
         assert original[0].get_pixmap().samples == result[0].get_pixmap().samples
+        assert result.get_toc() == [[1, "中文表单", 1]]
     parts = run(
         dict(
             paths=[searchable],
             name="拆分",
             target="split",
             folder=str(root),
-            options={"pages": [[0, 0, 0], [0, 0, 90], [0, 0, 0]], "split_every": 2},
+            options={"pages": [[0, 0, 0], [0, 0, 90], [0, 0, 0]], "split_every": 2, "bookmarks": True},
         )
     )
     assert len(parts["paths"]) == 2
     with fitz.open(parts["paths"][0]) as first, fitz.open(parts["paths"][1]) as last:
         assert len(first) == 2 and first[1].rotation == 90 and len(last) == 1
         assert first[1].search_for("2026") and last[0].search_for("中文")
-    mixed = run(dict(paths=[src, searchable], name="图文合并", target="merge", folder=str(root)))
+        assert first.get_toc() == last.get_toc() == [[1, "中文表单", 1]]
+    mixed = run(dict(
+        paths=[src, searchable], name="图文合并", target="merge", folder=str(root), options={"bookmarks": True}
+    ))
     preview = run(
         dict(
             paths=mixed["paths"],
             target="probe",
-            options={"view": "preview", "query": "2026", "find": True, "include_text": True},
+            options=dict(view="preview", query="2026", find=True, include_text=True, include_bookmarks=True),
         )
     )
     assert preview["items"][0]["matches"] == [1] and preview["items"][0]["page"] == 1
+    assert preview["items"][0]["bookmarks"] == [[1, "中文表单", 2]]
     assert "2026" in preview["items"][0]["text"] and not preview["items"][0]["text_truncated"]
     with Image.open(BytesIO(preview["previews"]["image"])) as im:
         im.verify()
     sources = [src, searchable]
     workspace = run(dict(paths=sources, target="probe", options={"view": "pdf", "remaining": 2}))
     assert set(workspace["previews"]) == {"0-0", "1-0"}
+    assert workspace["items"][1]["has_bookmarks"]
     arranged = run(
         dict(
             paths=sources,
@@ -179,7 +224,7 @@ def check(exe, root):
         assert doc[0].search_for("中文") and not rotated[0].get_text().strip()
         assert rotated[0].rotation == 90
         assert rotated[0].rect == fitz.Rect(0, 0, doc[0].rect.height, doc[0].rect.width)
-    print("Searchable PDF, split, mixed merge, photo workspace and find OK", flush=True)
+    print("Searchable PDF, split, bookmarks, mixed merge, photo workspace and find OK", flush=True)
     md = root / "文档.md"
     md.write_text("# Forma 中文\n\nText", encoding="utf8")
     word = convert(md, "docx")

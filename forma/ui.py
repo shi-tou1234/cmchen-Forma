@@ -60,8 +60,10 @@ from .core import (
 )
 from .editor import Editor
 from .motion import TAP, TRAVEL, Check, Counter, Indicator, Progress, Tween, color, transition
-from .pdfoptions import SplitOptions, searchable_option
+from .pdfoptions import SplitOptions, bookmark_option, searchable_option
 from .pdfview import PDFView
+from .sheetoptions import SheetOptions
+from .sheetpreview import SheetPreview
 from .widgets import (
     Elided,
     Location,
@@ -388,12 +390,19 @@ class Convert(QWidget):
         self.cover.setCursor(Qt.PointingHandCursor)
         self.cover.mouseReleaseEvent = lambda e: self.inspect(0)
         single.addWidget(self.cover, 1)
+        self.sample = SheetPreview()
+        single.addWidget(self.sample, 1)
         single.addWidget(self.file_title)
         single.addWidget(self.file_desc)
         left.addWidget(self.card, 1)
         self.inspectbtn = btn("预览", self.inspect)
+        self.sample_btn = btn("查看数据", None)
+        self.sample_btn.setToolTip("只读预览，公式取缓存值。没有缓存时留空。")
+        self.sample_btn.setCheckable(True)
+        self.sample_btn.toggled.connect(self.update_sample)
+        self.sample_btn.hide()
         self.removebtn = btn("移出列表", self.remove, "quiet")
-        left.addWidget(row(self.inspectbtn, None, self.removebtn))
+        left.addWidget(row(self.inspectbtn, self.sample_btn, None, self.removebtn))
         self.hint = lbl("", "alert", True)
         self.work.add(mid)
         side, r = panel(15, g=10)
@@ -417,6 +426,10 @@ class Convert(QWidget):
         props.addWidget(self.split)
         self.ocr = combo(["自动识别扫描页中的文字", "只读取能选中的文字", "重新识别每一页"])
         props.addWidget(self.ocr)
+        self.sheets = SheetOptions()
+        self.sheets.changed.connect(self.review_options)
+        self.sheets.changed.connect(self.update_sample)
+        props.addWidget(self.sheets)
         self.direction = combo(["上下拼接", "左右拼接"])
         props.addWidget(self.direction)
         self.duration = spin(300, 60000, " 毫秒", 20)
@@ -434,6 +447,9 @@ class Convert(QWidget):
         self.searchable = searchable_option()
         self.searchable.toggled.connect(self.review_options)
         props.addWidget(self.searchable)
+        self.bookmarks = bookmark_option()
+        self.bookmarks.toggled.connect(self.review_options)
+        props.addWidget(self.bookmarks)
         props.addSpacing(3)
         props.addWidget(lbl("保存到", "h2"))
         self.folder = Location(host)
@@ -532,6 +548,7 @@ class Convert(QWidget):
         self.strip.setChecked(True)
         self.compress.setChecked(False)
         self.searchable.setChecked(False)
+        self.bookmarks.setChecked(False)
         self.split.reset()
         self.dpi.setValue(144)
         self.ocr.setCurrentIndex(0)
@@ -661,6 +678,8 @@ class Convert(QWidget):
                 info = f"超过 {MAX_PAGES} 页"
             elif item.get("count"):
                 info = f"{item['count']} 页"
+            elif item.get("worksheets"):
+                info = f"{len(item['worksheets'])} 张可见工作表"
             elif item.get("dims"):
                 info = " × ".join(map(str, item["dims"]))
             expected = {"jpeg": "jpg", "tif": "tiff", "heif": "heic", "htm": "html", "markdown": "md"}.get(
@@ -668,7 +687,9 @@ class Convert(QWidget):
             )
             if expected != k and k != "raw":
                 info = "实际为 " + k.upper()
-            fill(self.table, i, [p.name, info, size(item["bytes"])], [str(p), k.upper(), size(item["bytes"])])
+            summary = f"{len(item['worksheets'])} 张表" if item.get("worksheets") and expected == k else info
+            tip = info if summary != info else k.upper()
+            fill(self.table, i, [p.name, summary, size(item["bytes"])], [str(p), tip, size(item["bytes"])])
             key, color = (
                 ("image", "#259177")
                 if k in IMAGE
@@ -696,6 +717,9 @@ class Convert(QWidget):
             self.table.update_control(idx)
         if not n:
             self.password.clear()
+            self.sample_btn.setChecked(False)
+            self.sample_btn.hide()
+            self.sheets.set_items([])
             self.target.clear()
             self.menu_signature = None
             return
@@ -783,6 +807,11 @@ class Convert(QWidget):
         self.password.setVisible(locked)
         self.split.setVisible(t == "split")
         self.ocr.setVisible(pdf and t in ("txt", "md", "docx"))
+        sheet_data = t == "csv" and kinds == {"xlsx"}
+        self.sample_btn.setVisible(sheet_data and total == 1)
+        if self.sample_btn.isHidden():
+            self.sample_btn.setChecked(False)
+        self.sheets.set_items(active if sheet_data else [])
         self.frame.setVisible(t == "animate")
         self.direction.setVisible(t == "join")
         self.dims.setVisible(imgs)
@@ -790,6 +819,7 @@ class Convert(QWidget):
         lossy = t in ("jpg", "webp", "heic", "heif", "avif")
         self.compress.setVisible(pdfout)
         self.searchable.setVisible(pdfout)
+        self.bookmarks.setVisible(pdfout and (locked or any(i.get("has_bookmarks") for i in active)))
         self.qual.setVisible(lossy or (pdfout and self.compress.isChecked()))
         self.res.setVisible(
             (pdfout and (not pdf or self.compress.isChecked())) or (not imgs and t in RASTER)
@@ -822,8 +852,10 @@ class Convert(QWidget):
             msg = "文字可以编辑，复杂排版可能变化。"
         elif t == "csv" and pdf:
             msg = "适合有边框的表格，暂不支持扫描件。"
+        elif sheet_data:
+            msg = "隐藏行列仍会导出" if self.sheets.isHidden() else ""
         elif t == "csv":
-            msg = "只保留第一张表中的内容。"
+            msg = "仅导出首张表"
         elif n > 1:
             msg = f"分别保存 {n} 个文件。"
         else:
@@ -879,8 +911,12 @@ class Convert(QWidget):
         if self.target.currentData() == "split":
             self.start.setEnabled(self.split.review_batch(self.current_items()))
         hints = []
+        if not self.sheets.isHidden():
+            hints.append(self.sheets.review())
         if not self.searchable.isHidden() and self.searchable.isChecked():
             hints.append("识别中英文，跳过已有文字的页")
+        if not self.bookmarks.isHidden() and self.bookmarks.isChecked():
+            hints.append("保留书签")
         if not self.limit.isHidden() and self.kb.value():
             hints.append(f"每张 ≤ {self.kb.value()} KB")
         if not self.dims.isHidden() and (self.width.value() or self.height.value()):
@@ -944,6 +980,18 @@ class Convert(QWidget):
             table.blockSignals(False)
             table.scrollToItem(table.item(dest, 0))
 
+    def update_sample(self, *_):
+        show = self.sample_btn.isChecked()
+        self.sample_btn.setText("收起数据" if show else "查看数据")
+        self.cover.setVisible(not show)
+        self.file_desc.setVisible(not show)
+        margin = 12 if show else 19
+        self.card.layout().setContentsMargins(margin, margin, margin, margin)
+        if show:
+            self.sample.select(self.items[0], self.sheets.picker.currentData() or 1)
+        else:
+            self.sample.reset()
+
     def inspect(self, index=None):
         active = [self.items[index]] if index is not None else self.current_items()
         if not active:
@@ -973,6 +1021,8 @@ class Convert(QWidget):
         opts = self.options_for_save()
         if t == "split":
             opts.update(self.split.options())
+        if t == "csv":
+            opts.update(self.sheets.options())
         self.submit_items(t, opts)
 
     def options_for_save(self):
@@ -989,6 +1039,7 @@ class Convert(QWidget):
             cut=self.cut.isChecked() and not self.cut.isHidden(),
             compress=self.compress.isChecked() and not self.compress.isHidden(),
             searchable=self.searchable.isChecked() and not self.searchable.isHidden(),
+            bookmarks=self.bookmarks.isChecked() and not self.bookmarks.isHidden(),
             ocr=[1, 0, 2][self.ocr.currentIndex()] if not self.ocr.isHidden() else 0,
             pw=self.password.text() if not self.password.isHidden() else "",
         )
@@ -1004,6 +1055,8 @@ class Convert(QWidget):
             if not name:
                 name = Path(group[0]["path"]).stem + ("-合成" if len(group) > 1 else "")
             params = opts.copy()
+            if not any(item.get("has_bookmarks") or item.get("locked") for item in group):
+                params["bookmarks"] = False
             if group[0]["kind"] in COM_APPS["ms"] and t in ("pdf", "png", "jpg"):
                 params["engine"] = self.host.engine
             if not any(x.get("locked") for x in group):
@@ -2081,6 +2134,8 @@ class Window(QMainWindow):
         if issues and not self.confirm("\n".join(issues) + "\n确定关闭吗？"):
             e.ignore()
             return
+        for view in (self.home, self.docs):
+            view.sample.shutdown()
         for worker in [self.reader, self.tasks.worker, self.pdf.loading]:
             if worker:
                 worker.stop.set()
