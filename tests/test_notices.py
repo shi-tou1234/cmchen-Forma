@@ -7,7 +7,7 @@ import pytest
 from PIL import Image
 
 from forma import widgets
-from test_ui import app as app, wait_for, win as win
+from test_ui import app as app, sample_pdf, wait_for, win as win
 
 
 @pytest.mark.parametrize("auto_close", [False, True])
@@ -48,7 +48,26 @@ def test_a_notice_action_can_install_another_action_without_running_twice(win):
     assert actions == ["继续", "查看"] and not win.notice.isVisible()
 
 
-def test_closing_return_notice_releases_real_import_without_changing_dirty_canvas(win, app, tmp_path, monkeypatch):
+def observe_results(monkeypatch, view):
+    class Result(dict):
+        pass
+
+    refs = []
+    read = widgets.run
+
+    def observe(job, *args):
+        data = read(job, *args)
+        if job["options"].get("view") != view:
+            return data
+        result = Result(data)
+        refs.append(weakref.ref(result))
+        return result
+
+    monkeypatch.setattr(widgets, "run", observe)
+    return refs
+
+
+def test_closing_return_notice_releases_import_and_keeps_dirty_canvas(win, app, tmp_path, monkeypatch):
     first, second = tmp_path / "底图.png", tmp_path / "另一张.png"
     Image.new("RGB", (30, 40), "white").save(first)
     Image.new("RGB", (240, 180), "teal").save(second)
@@ -56,19 +75,7 @@ def test_closing_return_notice_releases_real_import_without_changing_dirty_canva
     wait_for(app, lambda: win.reader is None)
     win.editor.sliders[0].setValue(15)
     original = win.editor.state()
-
-    class Result(dict):
-        pass
-
-    refs = []
-    read = widgets.run
-
-    def observe(*args):
-        result = Result(read(*args))
-        refs.append(weakref.ref(result))
-        return result
-
-    monkeypatch.setattr(widgets, "run", observe)
+    refs = observe_results(monkeypatch, "image")
     win.import_paths([str(second)], "image")
     win.goto(5)
     wait_for(app, lambda: win.reader is None)
@@ -78,3 +85,17 @@ def test_closing_return_notice_releases_real_import_without_changing_dirty_canva
     gc.collect()
     assert refs[0]() is None and win.stack.currentIndex() == 5
     assert win.editor.source == str(first) and win.editor.state() == original and win.editor.dirty()
+
+
+def test_pdf_workspace_keeps_only_the_display_pixmap_after_each_read(win, app, tmp_path, monkeypatch):
+    refs = observe_results(monkeypatch, "page")
+    win.import_paths([sample_pdf(tmp_path)], "pdf")
+    wait_for(app, lambda: win.reader is None)
+    view = win.pdf
+    for page in (0, 2, 1):
+        view.pages.setCurrentRow(page)
+        wait_for(app, lambda: view.cached and view.cached[0][1] == page and not view.loading)
+        assert not view.cached[1].isNull()
+        gc.collect()
+        assert refs and all(ref() is None for ref in refs)
+    assert len(refs) >= 3
