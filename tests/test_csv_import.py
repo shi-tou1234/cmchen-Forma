@@ -138,6 +138,25 @@ def test_default_workbook_stores_literal_strings_and_no_formulas(tmp_path, insta
     assert src.read_bytes() == original
 
 
+@pytest.mark.skipif(not core.office(), reason="optional LibreOffice")
+def test_calc_opt_in_keeps_signs_and_the_default_copy_is_unchanged(tmp_path):
+    rows = [["编号", "金额", "型号", "备注"], ["0012", "-12.50", "--12", "=1+1"]]
+    src = csv_file(tmp_path, rows)
+    original = src.read_bytes()
+    literal = Path(run(job(src))["paths"][0])
+    typed = Path(run(job(src, csv_auto_types=True))["paths"][0])
+    assert typed != literal and values(literal) == rows
+    book = load_workbook(typed)
+    try:
+        _, amount, model, note = book.active[2]
+        assert amount.value == -12.5 and amount.data_type == "n"
+        assert model.value == "--12" and model.data_type == "s"
+        assert note.data_type == "s" and note.value.endswith("=1+1")
+    finally:
+        book.close()
+    assert src.read_bytes() == original
+
+
 def test_calc_auto_type_is_explicit_and_retains_csv_protection(tmp_path, monkeypatch):
     monkeypatch.setattr(office, "office", lambda: "present")
     seen = []
