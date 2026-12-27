@@ -580,12 +580,16 @@ class PDFView(QWidget):
         if self.pages.count() < 2:
             return
         original = self.plan()
-        groups = {}
-        for ref in original:
-            groups.setdefault(ref[0], []).append(ref)
-        if len(groups) > 2:
-            return self.host.message("一次可整理一份正反面合扫的 PDF，或正面、背面各一份。")
-        dialog = DuplexDialog(self, [groups[i] for i in sorted(groups)])
+        if all(self.items[ref[0]]["kind"] != "pdf" for ref in original):
+            sides = [original]
+        else:
+            groups = {}
+            for ref in original:
+                groups.setdefault(ref[0], []).append(ref)
+            if len(groups) > 2:
+                return self.host.message("请使用一叠图片、一份合扫 PDF，或正面和背面各一个文件。")
+            sides = [groups[i] for i in sorted(groups)]
+        dialog = DuplexDialog(self, sides)
         if dialog.exec():
             if dialog.thumbs is not self.thumbs or original != self.plan():
                 self.host.message("页面列表已变化，未应用排序。请重新打开双面扫描排序。")

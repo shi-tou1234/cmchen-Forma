@@ -23,12 +23,14 @@ def document(folder, name, labels):
 
 def choose_action(view, label, configure=None):
     found = []
+    configured = []
     errors = []
 
     def edit():
         dialog = QApplication.activeModalWidget()
         try:
             configure(dialog)
+            configured.append(True)
         except Exception as exc:
             errors.append(exc)
         finally:
@@ -50,6 +52,8 @@ def choose_action(view, label, configure=None):
     if errors:
         raise errors[0]
     assert found == [label]
+    if configure:
+        assert configured == [True]
 
 
 def test_extract_does_not_require_unselected_sources(win, app, tmp_path):
@@ -180,6 +184,31 @@ def test_duplex_single_stacked_scan_in_forward_order(win, app, tmp_path):
     (output,) = saved_files(win, app, view.save_btn)
     with fitz.open(output) as doc:
         assert [p.get_text().strip() for p in doc] == ["A", "B", "C", "D", "E", "F"]
+
+
+def test_duplex_uses_the_current_order_of_individual_photos(win, app, tmp_path):
+    from PIL import Image
+
+    paths = []
+    for i in [1, 3, 5, 4, 2]:
+        path = tmp_path / f"拍照-{i}.png"
+        Image.new("RGB", (240, 320), (i * 40, 0, 0)).save(path)
+        paths.append(str(path))
+    win.dispatch(paths, "pdf")
+    view = win.pdf
+    view.folder.setText(str(tmp_path))
+
+    def pair(dialog):
+        assert dialog.preview.rowCount() == 3
+        assert dialog.preview.item(0, 1).text() == "第 5 张"
+        assert "拍照-2" in dialog.preview.item(0, 1).toolTip()
+        assert dialog.preview.item(2, 1).text() == "无背面"
+        dialog.apply.click()
+
+    choose_action(view, "双面扫描排序…", pair)
+    (result,) = saved_files(win, app, view.save_btn)
+    with fitz.open(result) as doc:
+        assert [page.get_pixmap().pixel(5, 5)[0] for page in doc] == [40, 80, 120, 160, 200]
 
 
 def test_duplex_cannot_discard_pages_loaded_while_preview_is_open(win, app, tmp_path):

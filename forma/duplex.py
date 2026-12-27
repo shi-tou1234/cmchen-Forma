@@ -28,8 +28,11 @@ class DuplexDialog(QDialog):
         layout.addWidget(lbl("正反面交错排列", "h2"))
         layout.addWidget(lbl("每行是一张纸。排序会调整整个列表，保留选区。", "muted", True))
         self.front = None
+        self.photo_positions = {}
         if len(sides) == 1:
             pages = sides[0]
+            if view.items[pages[0][0]]["kind"] != "pdf":
+                self.photo_positions = {ref[0]: n for n, ref in enumerate(pages, 1)}
             middle = (len(pages) + 1) // 2
             sides = [pages[:middle], pages[middle:]]
             layout.addWidget(
@@ -102,8 +105,9 @@ class DuplexDialog(QDialog):
                     rotation = (rotation + 180) % 360
                 self.plan.append([src, page, rotation])
                 icon = QIcon(self.thumbs[src, page].transformed(QTransform().rotate(rotation)))
-                cell = QTableWidgetItem(icon, f"原第 {page + 1} 页")
-                cell.setToolTip(f"{Path(self.paths[src]).name} · 原第 {page + 1} 页")
+                label = f"第 {self.photo_positions[src]} 张" if self.photo_positions else f"原第 {page + 1} 页"
+                cell = QTableWidgetItem(icon, label)
+                cell.setToolTip(f"{Path(self.paths[src]).name} · {label}")
                 cell.setTextAlignment(Qt.AlignVCenter | Qt.AlignLeft)
                 self.preview.setItem(i, side, cell)
         self.summary.setText(
