@@ -63,11 +63,17 @@ def test_corrupt_files_keep_only_the_reason_in_batch_and_single_worker_errors(tm
     (ValueError, "请"),
 ])
 def test_unexpected_backend_text_is_never_part_of_batch_feedback(tmp_path, monkeypatch, failure, expected):
+    source = tmp_path / "一份文件.pdf"
+    source.write_bytes(b"%PDF-1.7")
+    attempts = []
+
     def fail(path):
+        attempts.append(path)
         raise failure(f"组件内部信息 invalid data at {path}")
 
     monkeypatch.setattr(engine, "detect", fail)
-    items = execute(dict(target="probe", paths=[tmp_path / "一份文件.pdf"]), tmp_path)["items"]
+    items = execute(dict(target="probe", paths=[source]), tmp_path)["items"]
+    assert attempts == [source]
     assert expected in items[0]["error"]
     assert all(secret not in items[0]["error"] for secret in ("内部信息", "invalid", tmp_path.name))
 
