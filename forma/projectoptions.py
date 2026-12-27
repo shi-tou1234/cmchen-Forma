@@ -41,8 +41,9 @@ class ProjectOptions(QWidget):
     def refresh(self):
         layers = self.editor.layers
         hidden = sum(not layer.visible or not layer.opacity for layer in layers)
-        note = f"包含 {hidden} 个隐藏或全透明图层。" if hidden else ""
-        self.hint.setText(note + "保留图层和调色参数，不含撤销记录和拍摄信息。分享前请检查内容。")
+        note = f"有 {hidden} 个图层已隐藏或不透明度为零，仍会保存。" if hidden else ""
+        self.hint.setText(note + "工程保留图层、透明像素和调色参数，不含撤销记录和拍摄信息。")
+        self.hint.setToolTip("分享前请检查每一层。只分享可见画面时，请用「保存图片」。")
         self.save.setText(f"保存 {len(layers)} 个图层到工程")
 
     def reveal(self):
@@ -55,6 +56,14 @@ class ProjectOptions(QWidget):
     def focus_name(self):
         if self.isVisible():
             focus_input(self.name)
+            self.ensure_visible()
+
+    def scroll_to_save(self, opened):
+        if opened:
+            QTimer.singleShot(0, self.ensure_visible)
+
+    def ensure_visible(self):
+        if self.isVisible():
             self.editor.properties.ensureWidgetVisible(self, 0, 6)
 
     def collapse(self):
@@ -75,7 +84,7 @@ class ProjectOptions(QWidget):
             safe_name(name + ".forma")
             size = validate(info) * len(ed.layers)
         except ValueError as error:
-            self.host.message(str(error))
+            self.host.message("未能保存工程 · " + str(error))
             return
         state = ed.state()
         path = Path(self.host.temp.name) / f"{time.time_ns()}.rgba"
@@ -93,4 +102,6 @@ class ProjectOptions(QWidget):
             except OSError:
                 pass  # The window also owns and cleans the private directory on close.
 
-        self.host.enqueue([job], saved=saved)
+        # Repeated clicks create different temporary paths for the same revision.
+        key = (state, ed.index, name.casefold(), Path(self.folder.text()))
+        self.host.enqueue([job], saved=saved, queue_key=key)

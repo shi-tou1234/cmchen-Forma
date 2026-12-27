@@ -102,3 +102,54 @@ def test_save_captures_only_the_clicked_revision_while_editing_continues(win, ap
         info = json.loads(z.read("project.json"))
         assert info["tones"][1] == 11 and z.read("layers/00.rgba") == first
     assert ed.sliders[0].value() == 40 and ed.layers[0].im.getpixel((0, 0)) == (255, 0, 0, 255)
+
+
+def test_repeated_submit_only_queues_new_edits_and_still_allows_later_copies(win, app, tmp_path):
+    ed, _ = edit(win, app, tmp_path)
+    ed.project_button.click()
+    panel = ed.project_save
+    panel.save.click()
+    panel.save.click()
+    assert len(win.tasks.rows) == 1 and "重复" in win.notice_label.text()
+    ed.sliders[0].setValue(22)
+    panel.save.click()
+    assert len(win.tasks.rows) == 2
+    wait_for(app, lambda: all(row["state"] == "已完成" for row in win.tasks.rows))
+    assert not ed.dirty()
+    for record, value in zip(win.tasks.rows, (11, 22), strict=True):
+        with ZipFile(record["paths"][0]) as z:
+            assert json.loads(z.read("project.json"))["tones"][1] == value
+    (copy,) = saved_files(win, app, panel.save)
+    assert copy.name == "封面 (3).forma"
+
+
+def test_invalid_project_name_and_folder_stay_inline(win, app, tmp_path, monkeypatch):
+    ed, _ = edit(win, app, tmp_path)
+    warnings = []
+    monkeypatch.setattr("forma.ui.warn", lambda parent, msg: warnings.append(str(msg)))
+    ed.project_button.click()
+    panel = ed.project_save
+    panel.name.setText("封面.")
+    panel.save.click()
+    assert not warnings and "文件名" in win.notice_label.text()
+    panel.name.setText("封面")
+    panel.folder.setText("相对目录")
+    panel.save.click()
+    assert not warnings and "目录" in win.notice_label.text()
+    assert not win.tasks.rows and ed.dirty() and panel.isVisible() and not app.activeModalWidget()
+
+
+def test_project_mouse_open_shows_the_save_action_without_a_second_scroll(win, app, tmp_path):
+    win.resize(360, 600)
+    win.set_motion(True)
+    ed, _ = edit(win, app, tmp_path)
+    ed.work.select(2)
+    ed.properties.ensureWidgetVisible(ed.project_button)
+    app.processEvents()
+    QTest.mouseClick(ed.project_button, Qt.LeftButton)
+    app.processEvents()
+    button = ed.project_save.save
+    viewport = ed.properties.viewport()
+    assert button.isVisible() and viewport.rect().contains(button.mapTo(viewport, button.rect().bottomRight()))
+    assert ed.project_button.hasFocus()
+    assert win.width() == 360

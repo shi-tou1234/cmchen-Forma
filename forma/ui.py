@@ -2101,19 +2101,21 @@ class Window(QMainWindow):
             before=sum(i["bytes"] for i in items),
         )
 
-    def enqueue(self, jobs, saved=None):
+    def enqueue(self, jobs, saved=None, *, queue_key=None):
         try:
             for j in jobs:
                 safe_name(j["name"])
                 if not Path(j["folder"]).is_absolute():
                     raise ValueError("请设置完整的输出目录")
                 local(j["folder"])
-        except Exception as e:
-            return warn(self, e)
-        pending = [r["job"] for r in self.tasks.rows if r["state"] in ("等待中", "转换中")]
+        except (OSError, ValueError, RuntimeError) as e:
+            self.message("未能添加任务 · " + str(e))
+            return False
+        # Keep editor revisions in memory only. Most jobs are their own key.
+        pending = [r["queue_key"] for r in self.tasks.rows if r["state"] in ("等待中", "转换中")]
         count = len(jobs)
         if pending:
-            jobs = [job for job in jobs if job not in pending]
+            jobs = [job for job in jobs if (job if queue_key is None else queue_key) not in pending]
             if not jobs:
                 self.message("相同的文件正在处理，未重复添加。", "查看进度", lambda: self.goto(4))
                 return False
@@ -2127,6 +2129,7 @@ class Window(QMainWindow):
             self.tasks.add(
                 dict(
                     job=j,
+                    queue_key=j if queue_key is None else queue_key,
                     batch=batch,
                     saved=saved,
                     title=title,

@@ -397,6 +397,7 @@ class Editor(QWidget):
         self.layers_button = fold(props, "图层", layers)
         self.project_save = ProjectOptions(self)
         self.project_button = fold(props, "保存图层工程", self.project_save)
+        self.project_button.clicked.connect(self.project_save.scroll_to_save)
         self.project_button.setToolTip("Ctrl + Shift + S  保存为 .forma，稍后继续编辑")
         self.pick_bg = btn("去纯色背景…", lambda: self.set_tool("pick"))
         props.addWidget(self.pick_bg)
