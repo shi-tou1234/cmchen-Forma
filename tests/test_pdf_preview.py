@@ -1,0 +1,135 @@
+"""Read the published PDF through the same preview opened from task history."""
+
+import pymupdf as fitz
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from forma.widgets import preview
+from test_ui import app as app, wait_for, win as win
+
+
+def sample(folder, password=""):
+    src = folder / "三页.pdf"
+    with fitz.open() as doc:
+        for text, color in [("Title", (1, 0, 0)), ("Rose", (0, 1, 0)), ("Rose", (0, 0, 1))]:
+            page = doc.new_page(width=220, height=300)
+            page.draw_rect(page.rect, color=color, fill=color)
+            page.insert_text((30, 40), text, fontsize=20)
+        opts = dict(encryption=fitz.PDF_ENCRYPT_AES_256, user_pw=password, owner_pw=password)
+        doc.save(src, **(opts if password else {}))
+    return src
+
+
+def inspect_preview(win, path, inspect, password=""):
+    results = []
+    timer = QTimer()
+
+    def poll():
+        dialog = QApplication.activeModalWidget()
+        if not dialog or not dialog.windowTitle().startswith("结果预览"):
+            return
+        timer.stop()
+        try:
+            inspect(dialog)
+            results.append(True)
+        except Exception as exc:
+            results.append(exc)
+        finally:
+            dialog.reject()
+
+    timer.timeout.connect(poll)
+    timer.start(30)
+    preview(win, str(path), password)
+    timer.stop()
+    assert results
+    if results[0] is not True:
+        raise results[0]
+
+
+def test_preview_navigates_encrypted_results_without_saving_password(win, app, tmp_path):
+    src = sample(tmp_path, "session-only")
+    original = src.read_bytes()
+
+    def inspect(dialog):
+        def color():
+            return dialog.sheet.page.toImage().pixelColor(10, 10).name()
+
+        assert dialog.page.maximum() == 3 and not dialog.previous.isEnabled()
+        assert color() == "#ff0000"
+        dialog.next.click()
+        wait_for(app, lambda: color() == "#00ff00")
+        QTest.keyClick(dialog, Qt.Key_PageDown)
+        wait_for(app, lambda: color() == "#0000ff")
+        assert not dialog.next.isEnabled()
+        dialog.page.setValue(1)
+        wait_for(app, lambda: color() == "#ff0000")
+        assert not dialog.previous.isEnabled()
+
+    inspect_preview(win, src, inspect, "session-only")
+    assert src.read_bytes() == original
+    assert "session-only" not in str(win.settings.value("history"))
+
+
+def test_find_pages_wraps_and_clears_without_editing_the_pdf(win, app, tmp_path):
+    src = sample(tmp_path)
+    before = src.read_bytes()
+
+    def inspect(dialog):
+        QTest.keyClick(dialog, Qt.Key_F, Qt.ControlModifier)
+        dialog.query.setText("rose")
+        QTest.keyClick(dialog.query, Qt.Key_Return)
+        wait_for(app, lambda: "匹配 2 页" in dialog.status.text())
+        assert dialog.page.value() == 2
+        dialog.next_match.click()
+        wait_for(app, lambda: dialog.page.value() == 3 and dialog.sheet.isVisible())
+        QTest.keyClick(dialog, Qt.Key_F3)
+        wait_for(app, lambda: dialog.page.value() == 2 and dialog.sheet.isVisible())
+        dialog.previous_match.click()
+        wait_for(app, lambda: dialog.page.value() == 3 and dialog.sheet.isVisible())
+        dialog.query.setText("missing")
+        dialog.find_btn.click()
+        wait_for(app, lambda: "未找到" in dialog.status.text())
+        assert not dialog.next_match.isVisible()
+        dialog.query.clear()
+        wait_for(app, lambda: dialog.sheet.isVisible() and "未找到" not in dialog.status.text())
+        assert dialog.page.value() == 3
+
+    inspect_preview(win, src, inspect)
+    assert src.read_bytes() == before
+
+
+def test_new_request_supersedes_slow_page_or_search_and_can_close(win, app, tmp_path):
+    src = sample(tmp_path)
+
+    def inspect(dialog):
+        dialog.page.setValue(2)
+        QTest.qWait(120)
+        dialog.page.setValue(3)
+        wait_for(app, dialog.sheet.isVisible)
+        assert dialog.sheet.page.toImage().pixelColor(10, 10).name() == "#0000ff"
+        dialog.query.setText("Rose")
+        dialog.find_btn.click()
+        QTest.qWait(120)
+        dialog.query.setText("Title")
+        dialog.find_btn.click()
+        wait_for(app, lambda: "匹配 1 页" in dialog.status.text())
+        assert dialog.page.value() == 1
+        dialog.next.click()
+        QTest.qWait(120)
+        dialog.reject()
+        assert not dialog.isVisible()
+
+    inspect_preview(win, src, inspect)
+
+
+def test_replaced_result_cannot_mix_new_pages_with_old_preview(win, app, tmp_path):
+    src = sample(tmp_path)
+
+    def inspect(dialog):
+        src.write_bytes(b"changed")
+        dialog.next.click()
+        wait_for(app, lambda: "已变更" in dialog.status.text())
+        assert not dialog.sheet.isVisible()
+
+    inspect_preview(win, src, inspect)

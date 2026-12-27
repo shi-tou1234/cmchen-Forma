@@ -1,6 +1,7 @@
 """Forma desktop shell and serial task queue."""
 
 import json
+import stat
 import sys
 import tempfile
 import time
@@ -39,6 +40,7 @@ from .core import (
     DATA,
     ENGINES,
     IMAGE,
+    MAX_PACK_FILES,
     RASTER,
     TESS,
     choices,
@@ -54,6 +56,7 @@ from .core import (
 )
 from .editor import Editor
 from .motion import TAP, TRAVEL, Check, Counter, Indicator, Progress, Tween, color, transition
+from .pdfoptions import SplitOptions, searchable_option
 from .pdfview import PDFView
 from .widgets import (
     Elided,
@@ -393,6 +396,9 @@ class Convert(QWidget):
         self.password.setPlaceholderText("输入这份 PDF 的打开密码")
         self.password.setClearButtonEnabled(True)
         props.addWidget(self.password)
+        self.split = SplitOptions(allow_manual=False)
+        self.split.changed.connect(self.review_options)
+        props.addWidget(self.split)
         self.ocr = combo(["自动识别扫描页中的文字", "只读取能选中的文字", "重新识别每一页"])
         props.addWidget(self.ocr)
         self.direction = combo(["上下拼接", "左右拼接"])
@@ -409,6 +415,9 @@ class Convert(QWidget):
         self.compress = Check("减小 PDF 大小")
         self.compress.toggled.connect(self.change)
         props.addWidget(self.compress)
+        self.searchable = searchable_option()
+        self.searchable.toggled.connect(self.review_options)
+        props.addWidget(self.searchable)
         props.addSpacing(3)
         props.addWidget(lbl("保存到", "h2"))
         self.folder = Location(host)
@@ -506,6 +515,8 @@ class Convert(QWidget):
         self.cut.setChecked(False)
         self.strip.setChecked(True)
         self.compress.setChecked(False)
+        self.searchable.setChecked(False)
+        self.split.reset()
         self.dpi.setValue(144)
         self.ocr.setCurrentIndex(0)
         self.direction.setCurrentIndex(0)
@@ -520,8 +531,7 @@ class Convert(QWidget):
     def add_files(self):
         if not self.awaiting_merge:
             return self.host.choose(self.mode)
-        mode = "pdf" if self.items[0]["kind"] == "pdf" else "image"
-        paths = self.host.files(mode)
+        paths = self.host.files("merge")
         if paths:
             self.host.read_files(self, paths)
 
@@ -622,9 +632,7 @@ class Convert(QWidget):
             self.table.viewport()._outgoing.clear()
         self.table.clearSelection()
         self.table.setRowCount(n)
-        sortable = n > 1 and (
-            all(it["kind"] in IMAGE for it in self.items) or all(it["kind"] == "pdf" for it in self.items)
-        )
+        sortable = n > 1 and all(it["kind"] in IMAGE or it["kind"] == "pdf" for it in self.items)
         self.table.setColumnHidden(3, not sortable)
         icons = {}
         for i, item in enumerate(self.items):
@@ -726,14 +734,15 @@ class Convert(QWidget):
         t = self.target.currentData()
         if self.awaiting_merge and t != "pdf":
             self.awaiting_merge = False
-        self.add.setText("继续添加 PDF" if self.awaiting_merge and active[0]["kind"] == "pdf" else "添加文件")
+        self.add.setText("继续添加" if self.awaiting_merge else "添加文件")
         if not subset:
             self.whole_target = t
         kinds = {i["kind"] for i in active}
         imgs = kinds <= set(IMAGE)
         pdf = kinds == {"pdf"}
+        mixed = "pdf" in kinds and not pdf and kinds - {"pdf"} <= set(IMAGE)
         group = t in ("merge", "join", "animate")
-        editing = pdf and t in ("pdf", "merge", "split")
+        editing = "pdf" in kinds and t in ("pdf", "merge", "split")
         if getattr(self, "display_target", None) != t:
             transition(self.options.viewport(), -4)
             self.display_target = t
@@ -749,16 +758,20 @@ class Convert(QWidget):
         self.name.setPlaceholderText("文件名，可留空" if group or n == 1 else "统一命名，可留空")
         locked = any(i.get("locked") for i in active)
         self.password.setVisible(locked)
+        self.split.setVisible(t == "split")
         self.ocr.setVisible(pdf and t in ("txt", "md", "docx"))
         self.frame.setVisible(t == "animate")
         self.direction.setVisible(t == "join")
         self.dims.setVisible(imgs)
         self.keep.setVisible(imgs)
         lossy = t in ("jpg", "webp", "heic", "heif", "avif")
-        pdfout = (pdf or imgs) and t in ("pdf", "merge", "split")
+        pdfout = (pdf or imgs or mixed) and t in ("pdf", "merge", "split")
         self.compress.setVisible(pdfout)
+        self.searchable.setVisible(pdfout)
         self.qual.setVisible(lossy or (pdfout and self.compress.isChecked()))
-        self.res.setVisible((pdfout and (imgs or self.compress.isChecked())) or (not imgs and t in RASTER))
+        self.res.setVisible(
+            (pdfout and (imgs or mixed or self.compress.isChecked())) or (not imgs and t in RASTER)
+        )
         self.strip.setVisible(imgs and t in ("jpg", "png", "webp", "avif", "heic", "heif", "tiff"))
         self.cut.setVisible(imgs and t in ("png", "webp", "avif", "tiff", "ico", "gif", "join"))
         self.limit.setVisible(imgs and lossy)
@@ -769,7 +782,7 @@ class Convert(QWidget):
         self.toggle.setVisible(has)
         self.more.setVisible(has and self.toggle.isChecked())
         if self.awaiting_merge:
-            msg = "还需至少一个同类文件。点右上角添加，或直接拖进来。"
+            msg = "请再添加至少一份 PDF 或图片。点右上角添加，或直接拖进来。"
         elif not t:
             msg = "请先选择同类文件，或到设置查看哪些功能可用。"
         elif group:
@@ -777,7 +790,9 @@ class Convert(QWidget):
             msg = f"按列表顺序合成{result}。用 ↑ ↓ 调整顺序。"
         elif t == "images":
             msg = "只提取文档里的图片。要保存整页，请选「每页转成 PNG 图片」。"
-        elif t in ("split", "frames") or (not imgs and t in RASTER):
+        elif t == "split":
+            msg = "每份自动编号。指定在哪几页后拆分，请到「整理 PDF」。"
+        elif t == "frames" or (not imgs and t in RASTER):
             msg = "自动按顺序编号，分别保存。"
         elif t == "docx" and pdf:
             msg = "文字可以编辑，复杂排版可能变化。"
@@ -818,7 +833,11 @@ class Convert(QWidget):
     def review_options(self, *_):
         if not self.items:
             return
+        if self.target.currentData() == "split":
+            self.start.setEnabled(self.split.review_batch(self.current_items()))
         hints = []
+        if not self.searchable.isHidden() and self.searchable.isChecked():
+            hints.append("识别中英文，跳过已有文字的页")
         if not self.limit.isHidden() and self.kb.value():
             hints.append(f"每张 ≤ {self.kb.value()} KB")
         if not self.dims.isHidden() and (self.width.value() or self.height.value()):
@@ -908,6 +927,8 @@ class Convert(QWidget):
             self.password.setPlaceholderText("请先输入打开密码")
             return
         opts = self.options_for_save()
+        if t == "split":
+            opts.update(self.split.options())
         self.submit_items(t, opts)
 
     def options_for_save(self):
@@ -923,6 +944,7 @@ class Convert(QWidget):
             vertical=self.direction.currentIndex() == 0,
             cut=self.cut.isChecked() and not self.cut.isHidden(),
             compress=self.compress.isChecked() and not self.compress.isHidden(),
+            searchable=self.searchable.isChecked() and not self.searchable.isHidden(),
             ocr=[1, 0, 2][self.ocr.currentIndex()] if not self.ocr.isHidden() else 0,
             pw=self.password.text() if not self.password.isHidden() else "",
         )
@@ -1235,22 +1257,23 @@ class Tasks(QWidget):
 
     def pack(self):
         paths = [p for i in self.selected() for p in self.rows[i].get("paths", [])]
-        files = [p for p in paths if Path(p).is_file()]
-        if not files:
+        items = []
+        for p in paths:
+            try:
+                info = Path(p).stat()
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                items.append({"path": p, "bytes": info.st_size, "mtime": info.st_mtime_ns})
+        if not items:
             return warn(self, "结果文件已不存在")
-        if len(files) < len(paths) and not self.host.confirm(
-            f"{len(paths) - len(files)} 个文件已移动或不存在，只打包剩下的 {len(files)} 个文件吗？"
+        if len(items) > MAX_PACK_FILES:
+            return self.host.message(f"每个压缩包最多 {MAX_PACK_FILES} 个文件，请分批选择。")
+        if len(items) < len(paths) and not self.host.confirm(
+            f"{len(paths) - len(items)} 个文件已移动或不存在，只打包剩下的 {len(items)} 个文件吗？"
         ):
             return
-        self.host.submit_dialog(
-            [
-                {"path": p, "bytes": Path(p).stat().st_size, "mtime": Path(p).stat().st_mtime_ns}
-                for p in files
-            ],
-            "pack",
-            {},
-            "Forma-结果",
-        )
+        self.host.submit_dialog(items, "pack", {}, "Forma-结果")
 
 
 class Window(QMainWindow):
@@ -1600,11 +1623,14 @@ class Window(QMainWindow):
         if mode == "pdf" and not replace and page.pw:
             pw = page.pw
         files = paths[:1] if mode == "image" else paths
+        options = {"cover": not mode, "view": mode, "pw": pw}
+        if mode == "pdf":
+            options["remaining"] = page.remaining(replace)
         task = Worker(
             dict(
                 target="probe",
                 paths=list(map(str, files)),
-                options={"cover": not mode, "view": mode, "pw": pw},
+                options=options,
             ),
             180,
         )
@@ -1797,14 +1823,18 @@ class Window(QMainWindow):
             self.message("已取消本次处理", "重新开始", lambda: self.tasks.restart(record))
 
     def files(self, mode="convert"):
-        photos = "图片 (*.jpg *.jpeg *.png *.webp *.tif *.tiff *.heic *.heif *.avif *.bmp *.ico *.svg *.psd *.psb *.gif *.dng *.arw *.cr2 *.cr3 *.nef *.raf *.rw2 *.orf *.pef)"
+        image_types = (
+            "*.jpg *.jpeg *.png *.webp *.tif *.tiff *.heic *.heif *.avif *.bmp *.ico *.svg *.psd "
+            "*.psb *.gif *.dng *.arw *.cr2 *.cr3 *.nef *.raf *.rw2 *.orf *.pef"
+        )
+        photos = f"图片 ({image_types})"
         docs = "*.doc *.docx *.odt *.rtf *.txt *.md *.markdown *.htm *.html"
         office_docs = f"办公文档 ({docs} *.xls *.xlsx *.ods *.csv *.ppt *.pptx *.odp)"
         filters = {
             "image": photos,
             "compress": photos,
             "pdf": "PDF (*.pdf)",
-            "merge": "PDF (*.pdf)",
+            "merge": f"PDF 和图片 (*.pdf {image_types})",
             "office": office_docs,
             "doc": office_docs.replace("办公文档 (", "文档和 PDF (*.pdf "),
             "docx": f"文字文档和 PDF (*.pdf {docs.replace('*.docx ', '')})",

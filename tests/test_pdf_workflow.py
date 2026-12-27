@@ -1,0 +1,525 @@
+"""PDF workspace, worker and output checks using local sample documents."""
+
+import zipfile
+
+import pymupdf as fitz
+import pytest
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication
+
+from forma.core import PDFOUT
+from forma.jobs import run
+from test_ui import app as app, saved_files, wait_for, win as win
+
+
+def document(folder, name, labels):
+    src = folder / (name + ".pdf")
+    with fitz.open() as doc:
+        for label in labels:
+            doc.new_page(width=300, height=400).insert_text((35, 65), label, fontsize=24)
+        doc.save(src)
+    return src
+
+
+def choose_action(view, label, configure=None):
+    found = []
+    errors = []
+
+    def edit():
+        dialog = QApplication.activeModalWidget()
+        try:
+            configure(dialog)
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            if dialog and dialog.isVisible():
+                dialog.reject()
+
+    def choose():
+        menu = QApplication.activePopupWidget()
+        action = next((a for a in menu.actions() if a.text() == label), None)
+        menu.close()
+        if action and action.isEnabled():
+            found.append(label)
+            if configure:
+                QTimer.singleShot(30, edit)
+            action.trigger()
+
+    QTimer.singleShot(40, choose)
+    view.pick_more.click()
+    if errors:
+        raise errors[0]
+    assert found == [label]
+
+
+def test_extract_does_not_require_unselected_sources(win, app, tmp_path):
+    unused = document(tmp_path, "未选中", ["Skip"])
+    keep = document(tmp_path, "保留", ["First", "Second"])
+    win.dispatch([str(unused), str(keep)], "pdf")
+    view = win.pdf
+    view.folder.setText(str(tmp_path))
+    view.pages.setCurrentRow(2)
+    view.only.click()
+    unused.rename(tmp_path / "已移走.pdf")
+    (output,) = saved_files(win, app, view.save_btn)
+    with fitz.open(output) as doc:
+        assert [p.get_text().strip() for p in doc] == ["Second"]
+
+
+def test_thumbnail_limit_is_shared_by_all_files_including_existing_pages(tmp_path):
+    paths = [document(tmp_path, name, ["A", "B"]) for name in ("正面", "背面")]
+    with pytest.raises(ValueError, match="最多.*500 页"):
+        run(dict(paths=paths, target="probe", options={"view": "pdf", "remaining": 3}))
+    result = run(dict(paths=paths, target="probe", options={"view": "pdf", "remaining": 4}))
+    assert set(result["previews"]) == {"0-0", "0-1", "1-0", "1-1"}
+
+
+def test_archive_accepts_more_than_500_results_and_resolves_duplicate_names(tmp_path):
+    path = document(tmp_path, "表单-0001", ["A"])
+    other = document(tmp_path, "表单-0001 (2)", ["B"])
+    paths = [path, other] + [path] * 499
+    result = run(dict(paths=paths, target="pack", name="材料", folder=str(tmp_path)))
+    with zipfile.ZipFile(result["paths"][0]) as archive:
+        assert len(archive.namelist()) == 501
+        assert archive.read(other.name) == other.read_bytes()
+        assert archive.read("表单-0001 (501).pdf") == path.read_bytes()
+        assert archive.testzip() is None
+    with pytest.raises(ValueError, match="500 个文件"):
+        run(dict(paths=paths, target="probe"))
+
+
+def test_overflowing_append_keeps_previous_workspace(win, app, tmp_path):
+    first = document(tmp_path, "已打开", ["A", "B", "C"])
+    extra = document(tmp_path, "追加", ["D"] * 498)
+    win.dispatch([str(first)], "pdf")
+    win.import_paths([str(extra)], "pdf")
+    wait_for(app, lambda: win.reader is None)
+    assert "还可添加 497 页" in win.notice_label.text()
+    assert win.pdf.pages.count() == 3 and not win.pdf.dirty()
+
+
+def test_move_blocks_keeps_focus_selection_and_marks(win, app, tmp_path):
+    src = document(tmp_path, "排序", ["A", "B", "C", "D", "E", "F"])
+    win.dispatch([str(src)], "pdf")
+    view = win.pdf
+    view.folder.setText(str(tmp_path))
+    view.pages.setCurrentRow(3)
+    view.water.setText("DRAFT")
+    view.page_range.setText("1,3-4,6")
+    view.select_range()
+    view.up.click()
+    assert sorted(i.row() for i in view.pages.selectedIndexes()) == [0, 1, 2, 4]
+    assert "第 3 页" in view.impact.text()
+    view.undo_btn.click()
+    assert sorted(i.row() for i in view.pages.selectedIndexes()) == [0, 2, 3, 5]
+    view.redo_btn.click()
+    view.down.click()
+    assert sorted(i.row() for i in view.pages.selectedIndexes()) == [1, 2, 3, 5]
+    assert view.pages.currentRow() == 1
+    (output,) = saved_files(win, app, view.save_btn)
+    with fitz.open(output) as doc:
+        assert [p.get_text()[0] for p in doc] == ["B", "A", "C", "D", "E", "F"]
+        assert [p.number for p in doc if "DRAFT" in p.get_text().replace(" ", "")] == [3]
+
+
+def test_reverse_only_selected_positions(win, app, tmp_path):
+    src = document(tmp_path, "倒序", ["A", "B", "C", "D", "E", "F"])
+    win.dispatch([str(src)], "pdf")
+    view = win.pdf
+    view.folder.setText(str(tmp_path))
+    view.page_range.setText("2,4,6")
+    view.select_range()
+    choose_action(view, "倒排选中页")
+    assert view.pages.currentRow() == 5
+    (output,) = saved_files(win, app, view.save_btn)
+    with fitz.open(output) as doc:
+        assert [p.get_text().strip() for p in doc] == ["A", "F", "C", "D", "E", "B"]
+
+
+def test_duplex_scans_pair_in_reverse_with_unpaired_last_front(win, app, tmp_path):
+    front = document(tmp_path, "正面", ["A", "C", "E"])
+    back = document(tmp_path, "背面", ["D", "B"])
+    win.dispatch([str(front), str(back)], "pdf")
+    view = win.pdf
+    view.folder.setText(str(tmp_path))
+    view.pages.setCurrentRow(4)
+    view.water.setText("COPY")
+    view.pages.setCurrentRow(3)
+    view.rotatebtn.click()
+    preview = []
+
+    def pair(dialog):
+        dialog.flip.setChecked(True)
+        preview.append(dialog.preview.rowCount())
+        dialog.apply.click()
+
+    choose_action(view, "双面扫描排序…", pair)
+    assert preview == [3]
+    assert view.pages.currentRow() == 3 and "第 2 页" in view.impact.text()
+    view.undo_btn.click()
+    assert "第 5 页" in view.impact.text()
+    view.redo_btn.click()
+    (output,) = saved_files(win, app, view.save_btn)
+    with fitz.open(output) as doc:
+        assert [p.get_text()[0] for p in doc] == ["A", "B", "C", "D", "E"]
+        assert [p.number for p in doc if "COPY" in p.get_text().replace(" ", "")] == [1]
+        assert doc[3].rotation == 270
+
+
+def test_duplex_single_stacked_scan_in_forward_order(win, app, tmp_path):
+    src = document(tmp_path, "整叠", ["A", "C", "E", "B", "D", "F"])
+    win.dispatch([str(src)], "pdf")
+    view = win.pdf
+    view.folder.setText(str(tmp_path))
+
+    def forward(dialog):
+        dialog.reverse.setChecked(False)
+        dialog.apply.click()
+
+    choose_action(view, "双面扫描排序…", forward)
+    (output,) = saved_files(win, app, view.save_btn)
+    with fitz.open(output) as doc:
+        assert [p.get_text().strip() for p in doc] == ["A", "B", "C", "D", "E", "F"]
+
+
+def test_unbalanced_scans_cannot_drop_pages(win, app, tmp_path):
+    front = document(tmp_path, "正面", ["A", "C", "E"])
+    back = document(tmp_path, "缺页", ["B"])
+    win.dispatch([str(front), str(back)], "pdf")
+    view = win.pdf
+    states = []
+
+    def inspect(dialog):
+        states.append(dialog.apply.isEnabled())
+        dialog.front.setCurrentIndex(1)
+        states.append(dialog.apply.isEnabled())
+        dialog.reject()
+
+    choose_action(view, "双面扫描排序…", inspect)
+    assert states == [False, False]
+    assert view.pages.count() == 4 and not view.dirty() and not view.undo_btn.isEnabled()
+
+
+def test_split_pairs_keep_short_tail_password_and_existing_files(tmp_path):
+    src = document(tmp_path, "原件", ["A", "B", "C", "D", "E"])
+    previous = tmp_path / "表单-0001.pdf"
+    previous.write_bytes(b"existing")
+    result = run(
+        dict(
+            paths=[src],
+            target="split",
+            name="表单",
+            folder=str(tmp_path),
+            options={"split_every": 2, "newpw": "sample"},
+        )
+    )
+    assert result["paths"] == [
+        str(tmp_path / "表单-0001 (2).pdf"),
+        str(tmp_path / "表单-0002.pdf"),
+        str(tmp_path / "表单-0003.pdf"),
+    ]
+    assert previous.read_bytes() == b"existing"
+    groups = []
+    for path in result["paths"]:
+        with fitz.open(path) as doc:
+            assert doc.needs_pass and doc.authenticate("sample")
+            groups.append([page.get_text().strip() for page in doc])
+    assert groups == [["A", "B"], ["C", "D"], ["E"]]
+
+
+def test_split_after_exported_positions_only(tmp_path):
+    src = document(tmp_path, "原件", ["A", "B", "C", "D", "E", "F"])
+    result = run(
+        dict(
+            paths=[src],
+            target="split",
+            name="结果",
+            folder=str(tmp_path),
+            options={"pages": [[0, i, 0] for i in [5, 1, 3, 2, 0]], "split_after": " 1， 4 "},
+        )
+    )
+    groups = []
+    for path in result["paths"]:
+        with fitz.open(path) as doc:
+            groups.append("".join(p.get_text().strip() for p in doc))
+    assert groups == ["F", "BDC", "A"]
+
+
+@pytest.mark.parametrize("after", ["", "2,2", "3,1", "0", "-1", "4", "1,", "1-3", "1.5"])
+def test_invalid_split_leaves_no_copies(tmp_path, after):
+    src = document(tmp_path, "原件", ["A", "B", "C", "D"])
+    with pytest.raises(ValueError, match="拆分"):
+        run(
+            dict(
+                paths=[src],
+                target="split",
+                name="结果",
+                folder=str(tmp_path),
+                options={"split_after": after},
+            )
+        )
+    assert list(tmp_path.glob("*.pdf")) == [src]
+
+
+def test_pdf_split_controls_follow_selected_count_and_reset(win, app, tmp_path):
+    src = document(tmp_path, "报名", ["A", "B", "C", "D", "E", "F"])
+    win.dispatch([str(src)], "pdf")
+    view = win.pdf
+    view.folder.setText(str(tmp_path))
+    assert view.split.isHidden()
+    view.target.setCurrentIndex(PDFOUT.index("split"))
+    view.split.every.setValue(2)
+    assert "3 份" in view.split.summary.text()
+    view.page_range.setText("1,3,5")
+    view.select_range()
+    view.only.click()
+    assert "2 份" in view.split.summary.text()
+    view.split.mode.setCurrentIndex(1)
+    view.split.after.setText("3")
+    assert not view.save_btn.isEnabled()
+    view.split.after.setText("1")
+    assert view.save_btn.isEnabled() and "2 份" in view.split.summary.text()
+    files = saved_files(win, app, view.save_btn)
+    assert len(files) == 2
+    with fitz.open(files[1]) as doc:
+        assert [p.get_text().strip() for p in doc] == ["C", "E"]
+    view.split.after.setText("1,1")
+    assert not view.save_btn.isEnabled()
+    view.target.setCurrentIndex(PDFOUT.index("pdf"))
+    assert view.save_btn.isEnabled() and view.split.isHidden()
+    win.dispatch([str(src)], "pdf", replace=True)
+    assert view.split.mode.currentIndex() == 0 and view.split.every.value() == 1
+
+
+def test_batch_splits_each_source_separately_and_keeps_password(win, app, tmp_path):
+    src = document(tmp_path, "甲", ["A", "B", "C"])
+    other = document(tmp_path, "乙", ["D", "E"])
+    locked = tmp_path / "乙加密.pdf"
+    with fitz.open(other) as doc:
+        doc.save(locked, encryption=fitz.PDF_ENCRYPT_AES_256, owner_pw="sample", user_pw="sample")
+    h = win.home
+    h.open([src, other])
+    h.target.setCurrentIndex(h.outputs.index("split"))
+    h.folder.setText(str(tmp_path))
+    h.split.every.setValue(2)
+    assert h.split.mode.isHidden() and "3 份" in h.split.summary.text()
+    h.open([locked])
+    assert "3 份" not in h.split.summary.text()
+    h.password.setText("sample")
+    files = saved_files(win, app, h.start)
+    assert len(files) == 4
+    with fitz.open(files[1]) as doc:
+        assert len(doc) == 1 and doc[0].get_text().strip() == "C"
+    with fitz.open(files[-1]) as doc:
+        assert doc.needs_pass and doc.authenticate("sample") and len(doc) == 2
+    h.target.setCurrentIndex(h.outputs.index("pdf"))
+    assert h.split.isHidden()
+    h.clear()
+    h.open([src])
+    assert h.split.every.value() == 1
+
+
+def scan_image():
+    with fitz.open() as paper:
+        page = paper.new_page(width=355, height=260)
+        page.insert_text((36, 110), "FORMA 2026", fontsize=36)
+        page.insert_text((46, 195), "中文识别", fontname="china-s", fontsize=36)
+        return page.get_pixmap(dpi=144).tobytes("png")
+
+
+def test_merge_mixed_files_in_order_without_flattening_existing_pages(tmp_path):
+    photo = tmp_path / "扫描.png"
+    photo.write_bytes(scan_image())
+    src = document(tmp_path, "说明", ["Introduction", "Appendix"])
+    original = src.read_bytes()
+    result = run(
+        dict(
+            paths=[photo, src, photo],
+            target="merge",
+            name="汇总",
+            folder=str(tmp_path),
+            options={"dpi": 144, "searchable": True},
+        )
+    )
+    with fitz.open(result["paths"][0]) as doc:
+        assert len(doc) == 4
+        assert doc[0].rect == doc[3].rect == fitz.Rect(0, 0, 355, 260)
+        assert doc[0].search_for("2026") and doc[3].search_for("2026")
+        assert doc[1].get_text().strip() == "Introduction" and not doc[1].get_images()
+        assert doc[2].get_text().strip() == "Appendix"
+    assert src.read_bytes() == original
+
+
+def test_quick_mixed_merge_keeps_encryption_and_allows_reordering(win, app, tmp_path, monkeypatch):
+    plain = document(tmp_path, "说明", ["Editable"])
+    locked = tmp_path / "加密.pdf"
+    with fitz.open(plain) as doc:
+        doc.save(locked, encryption=fitz.PDF_ENCRYPT_AES_256, owner_pw="secret", user_pw="secret")
+    photo = tmp_path / "封面.png"
+    photo.write_bytes(scan_image())
+    files = iter([locked, photo])
+    monkeypatch.setattr(win, "files", lambda mode: [str(next(files))])
+    h = win.home
+    h.quick_open("merge")
+    wait_for(app, lambda: win.reader is None)
+    h.start.click()
+    wait_for(app, lambda: win.reader is None)
+    assert h.target.currentData() == "merge" and not h.table.isColumnHidden(3)
+    assert h.searchable.isVisible() and h.password.isVisible() and "保留原密码" in h.hint.text()
+    h.move(1, -1)
+    h.password.setText("secret")
+    h.searchable.click()
+    h.folder.setText(str(tmp_path))
+    (output,) = saved_files(win, app, h.start)
+    with fitz.open(output) as doc:
+        assert doc.needs_pass and doc.authenticate("secret")
+        assert len(doc) == 2 and doc[0].search_for("2026")
+        assert doc[1].get_text().strip() == "Editable"
+    assert "secret" not in win.settings.value("history")
+
+
+def test_searchable_pdf_preserves_pixels_and_existing_text(tmp_path):
+    src = tmp_path / "扫描与原生文字.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page(width=355, height=260)
+        page.insert_image(page.rect, stream=scan_image())
+        doc.new_page().insert_text((54, 90), "Existing 2026")
+        doc.new_page()
+        doc.save(src)
+    original = src.read_bytes()
+    result = run(
+        dict(paths=[src], name="可搜索", folder=str(tmp_path), target="pdf", options={"searchable": True})
+    )
+    with fitz.open(src) as before, fitz.open(result["paths"][0]) as after:
+        assert after[0].search_for("FORMA") and after[0].search_for("中文")
+        assert len(after[0].get_images()) == 1
+        assert after[1].get_text().strip() == "Existing 2026"
+        assert not after[2].get_text().strip()
+        assert [p.get_pixmap().samples for p in before] == [p.get_pixmap().samples for p in after]
+    assert src.read_bytes() == original
+    assert "新增文字层 1 页" in result["note"] and "未识别出文字 1 页" in result["note"]
+
+
+def test_searchable_split_applies_marks_after_recognition(tmp_path):
+    src = tmp_path / "表单.pdf"
+    with fitz.open() as doc:
+        for _ in range(2):
+            page = doc.new_page(width=355, height=260)
+            page.insert_image(page.rect, stream=scan_image())
+        doc.save(src)
+    result = run(
+        dict(
+            paths=[src],
+            target="split",
+            name="扫描件",
+            folder=str(tmp_path),
+            options={"searchable": True, "water": "COPY", "margin": 8, "highlight": "FORMA", "scope": [1]},
+        )
+    )
+    with fitz.open(result["paths"][0]) as a, fitz.open(result["paths"][1]) as b:
+        assert a[0].search_for("2026") and b[0].search_for("2026")
+        assert "COPY" not in a[0].get_text() and "COPY" in b[0].get_text().replace(" ", "")
+        assert not list(a[0].annots())
+        assert [annot.type[0] for annot in b[0].annots()] == [fitz.PDF_ANNOT_HIGHLIGHT]
+        assert b[0].search_for("FORMA")[0].x0 == pytest.approx(31, abs=3)
+
+
+def test_ocr_matches_visible_position_on_rotated_cropped_pages(tmp_path):
+    src = tmp_path / "旋转.pdf"
+    with fitz.open() as doc:
+        for angle in (0, 90, 180, 270):
+            w, h = (260, 355) if angle in (90, 270) else (355, 260)
+            page = doc.new_page(width=w + 42, height=h + 38)
+            box = fitz.Rect(17, 13, 17 + w, 13 + h)
+            page.insert_image(box, stream=scan_image(), rotate=angle)
+            page.set_cropbox(box)
+            page.set_rotation(angle)
+        doc.save(src)
+    result = run(
+        dict(
+            paths=[src],
+            target="pdf",
+            name="对齐",
+            folder=str(tmp_path),
+            options={"searchable": True},
+        )
+    )
+    with fitz.open(src) as before, fitz.open(result["paths"][0]) as after:
+        for a, b in zip(before, after, strict=True):
+            assert a.rotation == b.rotation and a.cropbox == b.cropbox
+            assert a.get_pixmap().samples == b.get_pixmap().samples
+            (hit,) = b.search_for("FORMA")
+            assert tuple(hit * b.rotation_matrix) == pytest.approx((39, 84, 165, 111), abs=3)
+
+
+def test_merge_photos_as_searchable_pdf_is_opt_in(win, app, tmp_path):
+    photos = [tmp_path / f"扫描{i}.png" for i in range(2)]
+    for path in photos:
+        path.write_bytes(scan_image())
+    h = win.home
+    h.open(photos)
+    h.folder.setText(str(tmp_path))
+    assert h.target.currentData() == "merge"
+    assert h.searchable.isVisible() and not h.searchable.isChecked()
+    h.searchable.click()
+    h.target.setCurrentIndex(h.outputs.index("jpg"))
+    assert h.searchable.isHidden() and not h.options_for_save().get("searchable")
+    h.target.setCurrentIndex(h.outputs.index("merge"))
+    (output,) = saved_files(win, app, h.start)
+    with fitz.open(output) as doc:
+        assert len(doc) == 2 and all(page.search_for("2026") for page in doc)
+    assert "新增文字层 2 页" in win.tasks.rows[-1]["note"]
+    h.clear()
+    h.open(photos[:1])
+    h.target.setCurrentIndex(h.outputs.index("pdf"))
+    assert not h.searchable.isChecked()
+
+
+def test_workspace_searchable_split_preview_and_reset(win, app, tmp_path):
+    src = tmp_path / "两页.pdf"
+    with fitz.open() as doc:
+        for _ in range(2):
+            page = doc.new_page(width=355, height=260)
+            page.insert_image(page.rect, stream=scan_image())
+        doc.save(src)
+    win.dispatch([str(src)], "pdf")
+    view = win.pdf
+    view.folder.setText(str(tmp_path))
+    view.target.setCurrentIndex(PDFOUT.index("split"))
+    assert view.searchable.isVisible() and not view.searchable.isChecked()
+    view.searchable.click()
+    view.target.setCurrentIndex(PDFOUT.index("txt"))
+    assert view.searchable.isHidden()
+    view.target.setCurrentIndex(PDFOUT.index("split"))
+    view.toggle.click()
+    view.highlight.setText("FORMA")
+    files = saved_files(win, app, view.save_btn)
+    assert len(files) == 2
+    with fitz.open(files[0]) as a, fitz.open(files[1]) as b:
+        assert a[0].search_for("2026") and b[0].search_for("2026")
+        assert [annot.type[0] for annot in a[0].annots()] == [fitz.PDF_ANNOT_HIGHLIGHT]
+        assert not list(b[0].annots())
+    view.highlight.clear()
+    win.dispatch([str(src)], "pdf", replace=True)
+    assert not view.searchable.isChecked()
+
+
+def test_large_physical_page_bounds_ocr_raster_only(tmp_path):
+    src = tmp_path / "大幅扫描.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page(width=2840, height=2080)
+        page.insert_image(page.rect, stream=scan_image())
+        doc.save(src)
+    result = run(
+        dict(
+            paths=[src],
+            name="保留页面尺寸",
+            folder=str(tmp_path),
+            target="pdf",
+            options={"searchable": True},
+        )
+    )
+    with fitz.open(result["paths"][0]) as doc:
+        assert doc[0].rect == fitz.Rect(0, 0, 2840, 2080)
+        assert doc[0].search_for("2026")
+        assert doc[0].get_images()[0][2:4] == (710, 520)

@@ -48,7 +48,7 @@ LABEL = {
     "ico": "图标 (.ico)",
     "images": "提取文档中的图片",
     "frames": "每帧存为一张图片",
-    "split": "每页存为一份 PDF",
+    "split": "拆分 PDF",
     "join": "拼成一张长图",
     "animate": "制作 GIF 动图",
     "pack": "压缩包",
@@ -77,6 +77,8 @@ def destination(k, kinds):
 MAX_SIZE = 512 * 1024**2
 MAX_PIXELS = 60_000_000
 MAX_PAGES = 2000
+MAX_WORKSPACE_PAGES = 500
+MAX_PACK_FILES = MAX_PAGES  # One ZIP can contain a complete page-by-page export.
 MAX_OUTPUT = 2 * 1024**3
 
 
@@ -87,6 +89,26 @@ def label(k):
 def require(ok, why):
     if not ok:
         raise ValueError(why)
+
+
+def split_ranges(count, every=1, after=None):
+    """Half-open page intervals, in the order actually exported."""
+    require(1 <= count <= MAX_PAGES, "请选择 1 至 2000 页")
+    if after is not None:
+        require(count > 1, "至少需要两页才能指定拆分位置")
+        require(isinstance(after, str) and len(after) <= 2048, "拆分位置格式无效")
+        bounds = [0]
+        for part in after.replace("，", ",").split(","):
+            part = part.strip()
+            require(re.fullmatch("[0-9]{1,4}", part), "请输入拆分页码，用逗号隔开")
+            end = int(part)
+            require(1 <= end < count, f"拆分位置须在第 1 至 {count - 1} 页之间")
+            require(end > bounds[-1], "拆分页码须从小到大填写，不能重复")
+            bounds.append(end)
+        bounds.append(count)
+        return list(zip(bounds, bounds[1:]))
+    require(type(every) is int and 1 <= every <= MAX_PAGES, "每份页数应在 1 到 2000 之间")
+    return [(start, min(start + every, count)) for start in range(0, count, every)]
 
 
 def check_pixels(w, h):
@@ -208,7 +230,7 @@ def choices(kinds, engine="auto"):
     if len(kinds) > 1:
         if all(k in IMAGE for k in kinds):
             common = ["merge", "join", "animate"] + common
-        if all(k == "pdf" for k in kinds):
+        elif all(k == "pdf" or k in IMAGE for k in kinds):
             common = ["merge"] + common
     return common
 

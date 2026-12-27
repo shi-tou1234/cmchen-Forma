@@ -27,8 +27,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .core import PDFOUT, destination, output_stem
+from .core import MAX_WORKSPACE_PAGES, PDFOUT, destination, output_stem
+from .duplex import DuplexDialog
 from .motion import Check, Counter, transition
+from .pdfoptions import SplitOptions, searchable_option
 from .widgets import (
     Location,
     Panes,
@@ -149,7 +151,7 @@ class PDFView(QWidget):
         self.pages.model().rowsMoved.connect(lambda *args: QTimer.singleShot(0, self.selected))
         self.pages.itemSelectionChanged.connect(self.update_count)
         self.pick_more = btn("更多", self.show_selection_menu, "link")
-        self.pick_more.setToolTip("选中奇数页、偶数页或同一来源的页面")
+        self.pick_more.setToolTip("按奇偶、来源选页或调整页序")
         self.pick = row(btn("全选", self.pages.selectAll, "link"), None, btn("反选", self.invert, "link"), self.pick_more, g=3)
         left.addWidget(self.pick)
         self.page_range = QLineEdit()
@@ -206,11 +208,17 @@ class PDFView(QWidget):
         r.addWidget(self.target)
         self.only = Check("只保存选中的页面")
         r.addWidget(self.only)
+        self.split = SplitOptions()
+        self.split.changed.connect(self.update_count)
+        r.addWidget(self.split)
         self.ocr = combo(["自动识别扫描页中的文字", "只读取能选中的文字", "重新识别每一页"])
         self.ocr.currentIndexChanged.connect(self.target_changed)
         r.addWidget(self.ocr)
         self.compress = Check("减小 PDF 大小")
         r.addWidget(self.compress)
+        self.searchable = searchable_option()
+        self.searchable.toggled.connect(self.changed)
+        r.addWidget(self.searchable)
         self.quality = spin(85, 100, " %", 1)
         self.dpi = spin(144, 600, " dpi", 36)
         self.res = row("清晰度", self.dpi)
@@ -307,8 +315,10 @@ class PDFView(QWidget):
         t = PDFOUT[self.target.currentIndex()]
         editing = t in ("pdf", "split")
         text = t in ("docx", "md", "txt")
+        self.split.setVisible(t == "split")
         self.ocr.setVisible(text)
         self.compress.setVisible(editing)
+        self.searchable.setVisible(editing)
         self.res.setVisible(t in ("png", "jpg", "webp") or (editing and self.compress.isChecked()))
         self.qual.setVisible(t in ("jpg", "webp") or (editing and self.compress.isChecked()))
         self.toggle.setVisible(editing)
@@ -323,7 +333,7 @@ class PDFView(QWidget):
             else "只取文档里的图片。要保存整页，请选「每页转成 PNG 图片」。"
             if t == "images"
             else "每页单独保存，文件名自动编号。"
-            if t in ("png", "webp", "jpg", "split")
+            if t in ("png", "webp", "jpg")
             else ""
         )
         self.explain.setText(msg)
@@ -407,18 +417,29 @@ class PDFView(QWidget):
         if not source:
             return
         dest.append(self.snapshot())
-        plan, current, selected = source.pop()
+        self.show_plan(*source.pop())
+
+    def show_plan(self, plan, current, selected):
         self.pages.blockSignals(True)
         self.pages.clear()
         for ref in plan:
             self.pages.addItem(self.entry(*ref))
-        self.pages.setCurrentRow(current)
-        self.pages.clearSelection()
+        self.pages.setCurrentRow(current, QItemSelectionModel.NoUpdate)
         for i in selected:
             self.pages.item(i).setSelected(True)
         self.pages.blockSignals(False)
         self.buttons()
         self.selected()
+
+    def reorder(self, plan):
+        if self.plan() == plan:
+            return
+        self.checkpoint()
+        # Moving a page must also move its selection, focus and pinned edits.
+        positions = {tuple(ref[:2]): i for i, ref in enumerate(plan)}
+        focus = self.pages.currentItem()
+        current = positions[tuple(focus.data(Qt.UserRole)[:2])] if focus else -1
+        self.show_plan(plan, current, [positions[ref] for ref in self.selection_refs()])
 
     def undo(self):
         self.restore(self.history, self.future)
@@ -452,6 +473,9 @@ class PDFView(QWidget):
             self.sign.setText("重新签名" if self.ink else "手写签名")
             self.changed()
 
+    def remaining(self, replace):
+        return MAX_WORKSPACE_PAGES if replace else MAX_WORKSPACE_PAGES - self.pages.count()
+
     def open(self, paths, replace=False, pw="", data=None):
         if (
             replace
@@ -462,14 +486,14 @@ class PDFView(QWidget):
         if self.paths and not replace:
             pw = self.pw
         if data is None:
-            data = probe(self, paths, "pdf", pw=pw)
+            data = probe(self, paths, "pdf", pw=pw, remaining=self.remaining(replace))
         if not data:
             return
         if not replace and self.paths and self.pw and data["pw"] != self.pw:
             return warn(self, "合并的文件使用不同密码，请分别另存后再合并。")
         fresh = replace or not self.paths
-        if (0 if fresh else self.pages.count()) + sum(row["count"] for row in data["items"]) > 500:
-            return warn(self, "一次最多整理 500 页，请分批打开。")
+        if sum(row["count"] for row in data["items"]) > self.remaining(fresh):
+            return warn(self, f"一次最多整理 {MAX_WORKSPACE_PAGES} 页，请分批打开。")
         if fresh:
             transition(self, -6)
             self.work.select(1)
@@ -493,10 +517,12 @@ class PDFView(QWidget):
             self.remove_signature()
             self.margin.setValue(0)
             self.only.setChecked(False)
+            self.split.reset()
             self.scope.setChecked(True)
             self.target.setCurrentIndex(0)
             self.ocr.setCurrentIndex(0)
             self.compress.setChecked(False)
+            self.searchable.setChecked(False)
             self.toggle.setChecked(False)
             self.dpi.setValue(144)
             self.quality.setValue(85)
@@ -543,8 +569,31 @@ class PDFView(QWidget):
             ))
         menu.addSeparator()
         menu.addAction("取消选择", self.pages.clearSelection)
+        menu.addSeparator()
+        menu.addAction("倒排选中页", self.reverse_selection).setEnabled(len(self.pages.selectedIndexes()) > 1)
+        menu.addAction("双面扫描排序…", self.duplex)
         menu.exec(self.pick_more.mapToGlobal(self.pick_more.rect().bottomLeft()))
         menu.deleteLater()
+
+    def duplex(self):
+        if self.pages.count() < 2:
+            return
+        groups = {}
+        for ref in self.plan():
+            groups.setdefault(ref[0], []).append(ref)
+        if len(groups) > 2:
+            return self.host.message("一次可整理一份正反面合扫的 PDF，或正面、背面各一份。")
+        dialog = DuplexDialog(self, [groups[i] for i in sorted(groups)])
+        if dialog.exec():
+            self.reorder(dialog.plan)
+        dialog.deleteLater()
+
+    def reverse_selection(self):
+        rows = sorted(idx.row() for idx in self.pages.selectedIndexes())
+        plan = self.plan()
+        for i, ref in zip(rows, [plan[j] for j in reversed(rows)]):
+            plan[i] = ref
+        self.reorder(plan)
 
     def select_range(self):
         pages = self.pages
@@ -588,7 +637,18 @@ class PDFView(QWidget):
 
     def move(self, d):
         ids = self.pages.selectedIndexes()
-        if len(ids) != 1:
+        if len(ids) > 1:
+            plan = self.plan()
+            rows = {idx.row() for idx in ids}
+            for i in sorted(rows, reverse=d > 0):
+                j = i + d
+                if 0 <= j < len(plan) and j not in rows:
+                    plan[i], plan[j] = plan[j], plan[i]
+                    rows.remove(i)
+                    rows.add(j)
+            self.reorder(plan)
+            return
+        if not ids:
             return
         i = ids[0].row()
         if 0 <= i + d < self.pages.count():
@@ -659,8 +719,9 @@ class PDFView(QWidget):
         self.range_bar.setVisible(total > 1)
         self.rotatebtn.setEnabled(bool(n))
         self.movebar.setVisible(total > 1)
-        self.up.setEnabled(n == 1 and selected[0].row() > 0)
-        self.down.setEnabled(n == 1 and selected[0].row() < total - 1)
+        rows = {idx.row() for idx in selected}
+        self.up.setEnabled(any(i > 0 and i - 1 not in rows for i in rows))
+        self.down.setEnabled(any(i + 1 < total and i + 1 not in rows for i in rows))
         self.removebtn.setVisible(total > 1)
         self.removebtn.setEnabled(0 < n < total)
         self.only.setVisible(total > 1)
@@ -679,12 +740,15 @@ class PDFView(QWidget):
         self.retarget.setText(
             f"改为修改第 {selected[0].row() + 1} 页" if n == 1 else f"改为修改选中的 {n} 页"
         )
-        self.save_btn.setEnabled((not only or bool(n)) and not (pinned and not marked) and not outside)
+        split_ok = t != "split" or self.split.review(n if only else total)
+        self.save_btn.setEnabled(split_ok and (not only or bool(n)) and not (pinned and not marked) and not outside)
         warnings = []
         if only and not n:
             warnings.append("请在左侧选择要保存的页面。")
         if self.pw and (not editing or self.protect.currentIndex() == 2):
             warnings.append("保存后无需密码即可打开。")
+        if editing and self.searchable.isChecked():
+            warnings.append("识别中英文，跳过已有文字的页。")
         if changes:
             if editing:
                 if not pinned:
@@ -716,6 +780,8 @@ class PDFView(QWidget):
         i, j, r = entry.data(Qt.UserRole)
         edit = PDFOUT[self.target.currentIndex()] in ("pdf", "split")
         options = self.modifications() if edit and self.marked(entry) else {}
+        if options.get("highlight") and self.searchable.isChecked():
+            options["searchable"] = True
         return (i, j, r, options)
 
     def selected(self, *args):
@@ -812,13 +878,16 @@ class PDFView(QWidget):
             return
         pages = []
         scope = []
+        sources = {}
         for i in range(self.pages.count()):
             entry = self.pages.item(i)
             if self.pages.count() > 1 and self.only.isChecked() and not entry.isSelected():
                 continue
             if self.marked(entry):
                 scope.append(len(pages))
-            pages.append(entry.data(Qt.UserRole))
+            # Only reopen and validate documents contributing to this export.
+            source, page, rotation = entry.data(Qt.UserRole)
+            pages.append([sources.setdefault(source, len(sources)), page, rotation])
         if not pages:
             return warn(self, "请先选中要导出的页面")
         t = PDFOUT[self.target.currentIndex()]
@@ -830,6 +899,8 @@ class PDFView(QWidget):
             ocr=[1, 0, 2][self.ocr.currentIndex()],
         )
         if t in ("pdf", "split"):
+            if t == "split":
+                opts.update(self.split.options())
             if self.protect.currentIndex() == 1 and not self.newpw.text():
                 self.work.select(2)
                 self.newpw.setFocus()
@@ -844,6 +915,7 @@ class PDFView(QWidget):
                 newpw=[self.pw, self.newpw.text(), ""][self.protect.currentIndex()],
                 scope=scope if self.scope.isChecked() and any(self.modifications().values()) else None,
                 compress=self.compress.isChecked(),
+                searchable=self.searchable.isChecked(),
             )
         state = self.state()
 
@@ -854,7 +926,7 @@ class PDFView(QWidget):
         self.host.enqueue(
             [
                 self.host.job(
-                    self.items,
+                    [self.items[i] for i in sources],
                     t,
                     opts,
                     output_stem(self.name.text(), t) or Path(self.paths[0]).stem + "-整理",

@@ -1,14 +1,16 @@
 """Page composition, annotations, text recovery and raster export."""
 
 import csv
+import math
 import re
-from contextlib import ExitStack
+from collections import Counter
+from contextlib import ExitStack, chdir
 from io import BytesIO
 
 import pymupdf as fitz
 
 from . import images
-from .core import IMAGE, MAX_PAGES, TESS, check_pixels, detect, require
+from .core import IMAGE, MAX_PAGES, TESS, check_pixels, detect, require, split_ranges
 
 
 def opened(stack, path, pw=""):
@@ -24,6 +26,32 @@ def render(page, dpi=144, width=0):
     check_pixels(round(page.rect.width * scale), round(page.rect.height * scale))
     pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
     return images.Image.frombytes("RGB", (pix.width, pix.height), pix.samples).convert("RGBA")
+
+
+def preview_page(doc, item, opts, progress):
+    """Scan on an explicit search only. Subsequent page loads reuse the page list."""
+    number = opts.get("page", 0)
+    require(0 <= number < len(doc), "页码超出范围，请重新打开文件")
+    query = opts.get("query", "").strip()
+    require(len(query) <= 160, "查找内容请控制在 160 字以内")
+    if query and opts.get("find"):
+        matches = []
+        for i, page in enumerate(doc):
+            if page.search_for(query):
+                matches.append(i)
+            progress(90 * (i + 1) // len(doc))
+        item["matches"] = matches
+        if matches:
+            number = next((n for n in matches if n >= number), matches[0])
+    page = doc[number]
+    item["page"] = number
+    if query:
+        # The source document is never saved. Bound the annotation used just for rendering.
+        hits = page.search_for(query)
+        if hits:
+            page.add_highlight_annot(hits[:200])
+        item["truncated"] = len(hits) > 200
+    return page
 
 
 def add_image(doc, p, k, o):
@@ -51,12 +79,51 @@ def write(doc, path, o):
     doc.save(path, **opts)
 
 
+def ocr_dpi(page):
+    """Limit the temporary OCR raster, not the size of the saved page."""
+    w, h = page.rect.width, page.rect.height
+    require(w > 0 and h > 0, "页面尺寸为空，无法识别")
+    scale = min(240 / 72, math.sqrt(12_000_000 / (w * h)), 16000 / max(w, h))
+    dpi = int(scale * 72)
+    require(dpi >= 1, "页面尺寸过大，请先裁剪再识别")
+    check_pixels(math.ceil(w * dpi / 72), math.ceil(h * dpi / 72))
+    return dpi
+
+
+def add_text_layer(page):
+    """Copy only the invisible OCR layer, keeping the original page artwork."""
+    if page.get_text().strip():
+        return "已有文字"
+    pix = page.get_pixmap(dpi=ocr_dpi(page), alpha=False, annots=False)
+    if pix.is_unicolor:
+        return "未识别出文字"
+    with chdir(TESS):
+        data = pix.pdfocr_tobytes(compress=False, language="chi_sim+eng", tessdata=".")
+    del pix
+    with fitz.open(stream=data, filetype="pdf") as layer:
+        if not layer[0].get_text().strip():
+            return "未识别出文字"
+        # MuPDF's temporary OCR page contains its own raster. Replace each
+        # raster with an empty form so no pixels or duplicate images are copied.
+        for xref, *_ in layer[0].get_images():
+            layer.update_object(xref, "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] >>")
+            layer.update_stream(xref, b" ")
+        rotation = page.rotation
+        page.set_rotation(0)
+        try:
+            page.show_pdf_page(page.rect, layer, rotate=rotation, keep_proportion=False)
+        finally:
+            page.set_rotation(rotation)
+    return "新增文字层"
+
+
+def with_ocr_summary(note, counts):
+    parts = [note] if note else []
+    parts.extend(f"{key} {n} 页" for key, n in counts.items())
+    return " · ".join(parts)
+
+
 def annotate(page, o, stamp):
-    if o.get("margin"):
-        m = o["margin"]
-        r = page.cropbox
-        require(r.width > 2 * m and r.height > 2 * m, "裁剪边距过大")
-        page.set_cropbox(r + (m, m, -m, -m))
     rect = page.rect
     if stamp:
         page.insert_image(
@@ -109,11 +176,9 @@ def text_export(doc, target, o, out, progress):
         text = p.get_text(sort=True).strip()
         blocks = []
         if mode == 2 or (not text and mode == 1):
-            check_pixels(round(p.rect.width * 3.5), round(p.rect.height * 3.5))
-            from contextlib import chdir
-
+            dpi = ocr_dpi(p)
             with chdir(TESS):
-                tp = p.get_textpage_ocr(language="chi_sim+eng", dpi=240, full=True, tessdata=".")
+                tp = p.get_textpage_ocr(language="chi_sim+eng", dpi=dpi, full=True, tessdata=".")
             text = p.get_text(textpage=tp, sort=True).strip()
             ocr_count += 1
         elif target != "txt":
@@ -169,32 +234,49 @@ def load_stamp(o):
     return tmp.getvalue()
 
 
-def apply_page(page, rotation, o, stamp):
+def apply_page(page, rotation, o, stamp, searchable=False):
     page.set_rotation((page.rotation + rotation) % 360)
-    if any(o.get(x) for x in ("water", "ink", "stamp", "note", "highlight", "margin")):
-        if page.rotation:
-            page.remove_rotation()
+    edits = any(o.get(x) for x in ("water", "ink", "stamp", "note", "highlight", "margin"))
+    if edits and page.rotation:
+        page.remove_rotation()
+    if m := o.get("margin"):
+        r = page.cropbox
+        require(r.width > 2 * m and r.height > 2 * m, "裁剪边距过大")
+        page.set_cropbox(r + (m, m, -m, -m))
+    # Recognize the visible crop, before a new watermark can look like native text.
+    status = add_text_layer(page) if searchable else None
+    if edits:
         annotate(page, o, stamp)
+    return status
 
 
 def convert(paths, kinds, target, o, out, progress):
     with ExitStack() as stack:
         doc = stack.enter_context(fitz.open())
-        if kinds[0] in IMAGE:
-            for i, (p, k) in enumerate(zip(paths, kinds)):
-                add_image(doc, p, k, o)
-                progress(5 + int(80 * (i + 1) / len(paths)))
-            write(doc, out("pdf"), o)
-            return "动画和多帧图片取首帧" if "gif" in kinds else ""
-        inputs = [opened(stack, p, o.get("pw", "")) for p in paths]
+        counts = Counter()
+        pdf_output = target in ("pdf", "merge", "split")
+        searchable = pdf_output and o.get("searchable")
+        # A photo contributes one page. Decode it only when its turn comes,
+        # without flattening any neighbouring PDF pages.
+        inputs = [
+            None if kind in IMAGE else opened(stack, path, o.get("pw", ""))
+            for path, kind in zip(paths, kinds, strict=True)
+        ]
+        lengths = [1 if source is None else len(source) for source in inputs]
         pages = o.get("pages")
         if pages is None:
-            pages = [[i, j, 0] for i, d in enumerate(inputs) for j in range(len(d))]
+            require(sum(lengths) <= MAX_PAGES, "合并后超过 2000 页，请分批处理")
+            pages = [[i, j, 0] for i, count in enumerate(lengths) for j in range(count)]
         require(0 < len(pages) <= MAX_PAGES, "请选择 1 至 2000 页")
+        if target == "split":
+            groups = split_ranges(len(pages), o.get("split_every", 1), o.get("split_after"))
         stamp = load_stamp(o)
         for n, (i, j, rot) in enumerate(pages):
-            require(0 <= i < len(inputs) and 0 <= j < len(inputs[i]), "页号无效，源文档可能已变更")
-            doc.insert_pdf(inputs[i], from_page=j, to_page=j, links=False, widgets=False, final=0)
+            require(0 <= i < len(inputs) and 0 <= j < lengths[i], "页号无效，源文档可能已变更")
+            if inputs[i] is None:
+                add_image(doc, paths[i], kinds[i], o)
+            else:
+                doc.insert_pdf(inputs[i], from_page=j, to_page=j, links=False, widgets=False, final=0)
             p = doc[-1]
             for a in list(p.annots() or []):
                 if a.type[0] in (
@@ -203,25 +285,36 @@ def convert(paths, kinds, target, o, out, progress):
                     fitz.PDF_ANNOT_MOVIE,
                 ):
                     p.delete_annot(a)
-            apply = target in ("pdf", "merge", "split") and (o.get("scope") is None or n in o["scope"])
-            apply_page(p, rot + o.get("rotate", 0), o if apply else {}, stamp if apply else None)
-            progress(5 + int(24 * (n + 1) / len(pages)))
+            apply = pdf_output and (o.get("scope") is None or n in o["scope"])
+            status = apply_page(
+                p, rot + o.get("rotate", 0), o if apply else {}, stamp if apply else None, searchable
+            )
+            if status:
+                counts[status] += 1
+            progress(5 + (75 if searchable or target in ("pdf", "merge") else 24) * (n + 1) // len(pages))
         if target in ("pdf", "merge"):
-            progress(55)
+            progress(85)
             write(doc, out("pdf"), o)
-            return "已另存加密副本" if o.get("newpw") else "已另存未加密副本"
+            note = "已另存加密副本" if o.get("newpw") else "已另存未加密副本"
+            if "gif" in kinds:
+                note += " · 动画和多帧图片取首帧"
+            return with_ocr_summary(note, counts)
         if target in ("txt", "md", "docx"):
             return text_export(doc, target, o, out, progress)
+        if target == "split":
+            start_pct = 80 if searchable else 30
+            for i, (start, stop) in enumerate(groups, 1):
+                with fitz.open() as part:
+                    part.insert_pdf(doc, from_page=start, to_page=stop - 1)
+                    write(part, out("pdf", f"-{i:04}"), o)
+                progress(start_pct + (95 - start_pct) * i // len(groups))
+            return with_ocr_summary(f"已拆分为 {len(groups)} 份 PDF", counts)
         tables = []
         seen = set()
         for i, p in enumerate(doc):
             progress(30 + int(65 * i / len(doc)))
             suffix = f"-{i + 1:04}"
-            if target == "split":
-                with fitz.open() as d:
-                    d.insert_pdf(doc, from_page=i, to_page=i)
-                    write(d, out("pdf", suffix), o)
-            elif target == "images":
+            if target == "images":
                 for info in p.get_images():
                     xref = info[0]
                     if not xref or xref in seen:
