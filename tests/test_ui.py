@@ -16,8 +16,11 @@ from forma import widgets
 
 
 @pytest.fixture(scope="module")
-def app():
+def app(request):
     app = QApplication.instance() or QApplication([])
+    if request.config.getoption("--offscreen"):
+        assert app.platformName() == "offscreen"
+        assert app.testAttribute(Qt.AA_DontUseNativeDialogs)
     if app.style().objectName() != "fusion":
         app.setStyle("Fusion")
     return app
@@ -28,7 +31,10 @@ def win(app, tmp_path, monkeypatch):
     errors = []
     monkeypatch.setattr(widgets, "warn", lambda parent, msg: errors.append(msg))
     w = ui.Window(QSettings(str(tmp_path / "test.ini"), QSettings.IniFormat))
-    w.setAttribute(Qt.WA_DontShowOnScreen)
+    # The offscreen plugin has its own virtual desktop. Hiding the window
+    # from that desktop would also prevent focus and keyboard shortcuts.
+    if app.platformName() != "offscreen":
+        w.setAttribute(Qt.WA_DontShowOnScreen)
     w.show()
     app.processEvents()
     yield w

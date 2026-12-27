@@ -291,7 +291,8 @@ def test_reopened_split_history_prompts_once_and_does_not_save_the_password(
     assert password not in win.settings.value("history")
     win.hide()
     other = type(win)(QSettings(win.settings.fileName(), QSettings.IniFormat))
-    other.setAttribute(Qt.WA_DontShowOnScreen)
+    if app.platformName() != "offscreen":
+        other.setAttribute(Qt.WA_DontShowOnScreen)
     other.show()
     other.goto(4)
     other.tasks.table.selectRow(0)
