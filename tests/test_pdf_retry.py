@@ -97,6 +97,7 @@ def test_split_history_keeps_the_first_slot_when_the_file_is_missing(win, app, t
         wait_for(app, lambda: completed(dialog))
         assert dialog.width() <= 360 and dialog.height() <= 600
         assert dialog.retry.isVisible() and "移动" in dialog.status.text()
+        assert not any(w.isVisible() for w in (dialog.query, dialog.text_btn, dialog.page, dialog.fit))
         assert dialog.files.count() == 3 and first.name in dialog.files.currentText()
         assert not dialog.prev_file.isEnabled() and dialog.next_file.isEnabled()
         QTest.keyClick(dialog, Qt.Key_PageDown, Qt.ControlModifier)
@@ -108,6 +109,7 @@ def test_split_history_keeps_the_first_slot_when_the_file_is_missing(win, app, t
         moved.rename(first)
         dialog.retry.click()
         wait_for(app, dialog.sheet.isVisible)
+        assert all(w.isVisible() for w in (dialog.query, dialog.text_btn, dialog.page, dialog.fit))
         assert dialog.sheet.page.toImage().pixelColor(10, 10).name() == "#ff0000"
         assert dialog.files.currentIndex() == 0 and third.exists()
 
@@ -132,6 +134,9 @@ def test_first_pdf_replaced_with_an_image_never_opens_the_image_reader(win, app,
 
 def test_password_retry_stays_in_the_preview_and_respects_updated_copy_rights(win, app, tmp_path, monkeypatch):
     src = manual(tmp_path, ["Before"])
+    win.resize(360, 600)
+    win.dark.setCurrentIndex(1)
+    app.processEvents()
     prompts = []
     monkeypatch.setattr(QInputDialog, "getText", lambda *a: (prompts.append(True), False))
     secret = "temporary-reader"
@@ -150,6 +155,8 @@ def test_password_retry_stays_in_the_preview_and_respects_updated_copy_rights(wi
         dialog.retry.click()
         wait_for(app, lambda: completed(dialog) and "密码" in dialog.status.text())
         assert dialog.password.isVisible() and dialog.password.echoMode() == QLineEdit.Password
+        hint_width = dialog.password.fontMetrics().horizontalAdvance(dialog.password.placeholderText())
+        assert dialog.width() <= 360 and dialog.password.width() >= hint_width + 28
         assert not dialog.retry.isEnabled()
         dialog.password.setText("wrong")
         dialog.retry.click()

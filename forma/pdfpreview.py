@@ -68,7 +68,8 @@ class PDFPreview(ResultPreview):
         self.text_btn = btn("查看文字", self.toggle_text, "link")
         self.text_btn.setCheckable(True)
         self.text_btn.setToolTip("对照本页画面核对文字，可选中复制。识别结果可能有误。")
-        layout.addWidget(row(self.query, self.find_btn, self.text_btn))
+        self.search_bar = row(self.query, self.find_btn, self.text_btn)
+        layout.addWidget(self.search_bar)
         self.page = spin(1, 1, "", 1)
         self.page.setAccessibleName("预览页码")
         self.page.setToolTip("Ctrl + G 输入页码，按回车跳转")
@@ -76,7 +77,8 @@ class PDFPreview(ResultPreview):
         self.previous = btn("上一页", self.page.stepDown)
         self.next = btn("下一页", self.page.stepUp)
         self.total = lbl("")
-        layout.addWidget(row(self.previous, None, self.page, self.total, None, self.next))
+        self.page_bar = row(self.previous, None, self.page, self.total, None, self.next)
+        layout.addWidget(self.page_bar)
         self.transcript = QPlainTextEdit()
         self.transcript.setReadOnly(True)
         self.transcript.setAccessibleName("本页文字，可选中复制")
@@ -104,10 +106,11 @@ class PDFPreview(ResultPreview):
         self.password = QLineEdit()
         self.password.setEchoMode(QLineEdit.Password)
         self.password.setAccessibleName("此 PDF 的打开密码")
-        self.password.setPlaceholderText("输入这份 PDF 的打开密码")
-        self.password.setMaximumWidth(300)
+        self.password.setPlaceholderText("输入打开密码")
+        self.password.setMinimumWidth(224)
         feedback.addWidget(self.password, 0, Qt.AlignCenter)
-        self.retry = btn("重新读取", self.reload)
+        self.retry = btn("重新读取", self.reload, "primary")
+        self.retry.setMinimumWidth(122)
         self.password.textChanged.connect(lambda text: self.retry.setEnabled(bool(text)))
         self.password.returnPressed.connect(self.retry.click)
         self.retry.setToolTip("F5 读取原路径当前的 PDF")
@@ -319,10 +322,10 @@ class PDFPreview(ResultPreview):
         self.password.setVisible(locked)
         self.retry.setVisible(failed)
         self.retry.setEnabled(not locked)
-        self.query.setEnabled(not failed)
+        for bar in (self.search_bar, self.page_bar, self.zoom):
+            bar.setVisible(not failed)
+            bar.setEnabled(not failed)
         self.find_btn.setEnabled(not failed and bool(self.query.text().strip()))
-        self.text_btn.setEnabled(not failed)
-        self.zoom.setEnabled(not failed)
         self.status.setAlignment(Qt.AlignCenter if failed else Qt.AlignLeft | Qt.AlignVCenter)
 
     def load_error(self, message):
@@ -337,6 +340,10 @@ class PDFPreview(ResultPreview):
         self.problem.setText(title + "暂时无法预览")
         if "已变更" in message:
             message = "PDF 已变更。重新读取将显示原位置的新文件。"
+        elif "已移动或不存在" in message:
+            message = "PDF 已移动或不存在。移回原位置后可重新读取。"
+        elif locked:
+            message = "请输入正确的打开密码，按回车重试。"
         super().load_error(message)
 
     def display(self, result):
