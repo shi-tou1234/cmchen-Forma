@@ -1862,7 +1862,8 @@ class Window(QMainWindow):
             if self.stack.currentWidget() != page and not self.notice.isVisible():
                 self.message("文件已准备好", "查看", lambda: self.goto(self.stack.indexOf(page)))
 
-        task.finished.connect(done)
+        # The closure owns the task and its decoded result until it is delivered.
+        task.finished.connect(done, Qt.SingleShotConnection)
         task.start()
 
     def state_icon(self, key):

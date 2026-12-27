@@ -1,9 +1,12 @@
 """Window notices must release deferred reads and keep active tasks reachable."""
 
+import gc
 import weakref
 
 import pytest
+from PIL import Image
 
+from forma import widgets
 from test_ui import app as app, wait_for, win as win
 
 
@@ -43,3 +46,35 @@ def test_a_notice_action_can_install_another_action_without_running_twice(win):
     win.notice_action.click()
     win.activate_notice()
     assert actions == ["继续", "查看"] and not win.notice.isVisible()
+
+
+def test_closing_return_notice_releases_real_import_without_changing_dirty_canvas(win, app, tmp_path, monkeypatch):
+    first, second = tmp_path / "底图.png", tmp_path / "另一张.png"
+    Image.new("RGB", (30, 40), "white").save(first)
+    Image.new("RGB", (240, 180), "teal").save(second)
+    win.import_paths([str(first)], "image")
+    wait_for(app, lambda: win.reader is None)
+    win.editor.sliders[0].setValue(15)
+    original = win.editor.state()
+
+    class Result(dict):
+        pass
+
+    refs = []
+    read = widgets.run
+
+    def observe(*args):
+        result = Result(read(*args))
+        refs.append(weakref.ref(result))
+        return result
+
+    monkeypatch.setattr(widgets, "run", observe)
+    win.import_paths([str(second)], "image")
+    win.goto(5)
+    wait_for(app, lambda: win.reader is None)
+    assert win.notice_action.text() == "返回" and refs[0]() is not None
+    win.notice_close.click()
+    app.processEvents()
+    gc.collect()
+    assert refs[0]() is None and win.stack.currentIndex() == 5
+    assert win.editor.source == str(first) and win.editor.state() == original and win.editor.dirty()
