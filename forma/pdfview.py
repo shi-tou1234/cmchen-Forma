@@ -578,14 +578,18 @@ class PDFView(QWidget):
     def duplex(self):
         if self.pages.count() < 2:
             return
+        original = self.plan()
         groups = {}
-        for ref in self.plan():
+        for ref in original:
             groups.setdefault(ref[0], []).append(ref)
         if len(groups) > 2:
             return self.host.message("一次可整理一份正反面合扫的 PDF，或正面、背面各一份。")
         dialog = DuplexDialog(self, [groups[i] for i in sorted(groups)])
         if dialog.exec():
-            self.reorder(dialog.plan)
+            if dialog.thumbs is not self.thumbs or original != self.plan():
+                self.host.message("页面列表已变化，未应用排序。请重新打开双面扫描排序。")
+            else:
+                self.reorder(dialog.plan)
         dialog.deleteLater()
 
     def reverse_selection(self):
