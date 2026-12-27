@@ -122,7 +122,14 @@ class PageReader:
         return tiff_page(self.source, index)
 
 
-def load(p, k, width=0):
+def raster_flags(image):
+    return {
+        "alpha": "A" in image.getbands() or "transparency" in image.info,
+        "animated": bool(getattr(image, "is_animated", False)),
+    }
+
+
+def load(p, k, width=0, *, details=None):
     p = Path(p)
     if k in ("heic", "heif"):
         with tempfile.TemporaryDirectory() as tmp:
@@ -148,6 +155,8 @@ def load(p, k, width=0):
         return doc.topil().convert("RGBA")
     with Image.open(p, formats=["PNG", "JPEG", "WEBP", "AVIF", "BMP", "TIFF", "GIF", "ICO"]) as im:
         check_pixels(*im.size)
+        if details is not None:
+            details.update(raster_flags(im))
         return ImageOps.exif_transpose(im).convert("RGBA")
 
 

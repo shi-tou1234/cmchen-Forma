@@ -7,10 +7,39 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QInputDialog
 
 from forma.core import MAX_PAGES
+from forma.engine import execute
 from forma.jobs import run
 from test_pdf_preview import inspect_preview
 from test_tiff import scans
 from test_ui import app as app, saved_files, wait_for, win as win
+
+
+@pytest.mark.parametrize("view", ["preview", "image"])
+def test_preview_reads_raster_once_and_only_the_editor_needs_exif(tmp_path, monkeypatch, view):
+    path = tmp_path / "有方向的图片.jpg"
+    exif = Image.Exif()
+    exif[271] = "Test camera"
+    exif[274] = 6
+    Image.new("RGB", (120, 80), "teal").save(path, exif=exif)
+    original_open = Image.open
+    reads = []
+
+    def track(source, *args, **kwargs):
+        if source == path:
+            reads.append(source)
+        return original_open(source, *args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", track)
+    job = dict(paths=[path], target="probe", options=dict(view=view))
+    info = execute(job, tmp_path)["items"][0]
+    assert reads == [path]
+    assert info["dims"] == [80, 120] and not info["animated"] and not info["alpha"]
+    if view == "image":
+        assert info["meta"]["Make"] == "Test camera"
+    else:
+        assert "meta" not in info
+        with original_open(tmp_path / "image.png") as preview:
+            assert not preview.getexif()
 
 
 def test_single_image_preview_fits_a_narrow_window_and_reports_original_pixels(win, app, tmp_path):

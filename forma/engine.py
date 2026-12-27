@@ -115,21 +115,19 @@ def probe(paths, opts, work, progress):
                         item["count"] = len(pdf_file)
                         if cover and 0 < len(pdf_file) <= MAX_PAGES:
                             save_cover(work, path, k, pdf_file)
-            if mode in ("", "image", "preview") and k in ("png", "jpg", "gif", "webp", "bmp", "tiff", "avif", "ico"):
+            if not mode and k in ("png", "jpg", "gif", "webp", "bmp", "tiff", "avif", "ico"):
                 from PIL import Image
 
                 from .core import check_pixels
+                from .images import raster_flags, tiff_count
 
                 with Image.open(
                     path, formats=["PNG", "JPEG", "GIF", "WEBP", "BMP", "TIFF", "AVIF", "ICO"]
                 ) as header:
                     check_pixels(*header.size)
                     item["dims"] = list(header.size)
-                    item["alpha"] = "A" in header.getbands() or "transparency" in header.info
-                    item["animated"] = bool(getattr(header, "is_animated", False))
-                    if not mode and k == "tiff" and item["animated"]:
-                        from .images import tiff_count
-
+                    item.update(raster_flags(header))
+                    if k == "tiff" and item["animated"]:
                         # MAX_PAGES + 1 is a lower bound. Don't scan the rest of a huge file.
                         item["count"] = tiff_count(header)
             if cover and (item.get("dims") or k == "svg"):
@@ -152,12 +150,13 @@ def probe(paths, opts, work, progress):
                 after.thumbnail((1360, 960))
                 after.save(work / "after.png", compress_level=1)
             elif mode in ("image", "preview") and k in IMAGE:
-                im = images.load(path, k)
-                item["meta"] = images.metadata(im)
+                im = images.load(path, k, details=item)
                 item["dims"] = list(im.size)
                 if mode == "preview":
                     im.thumbnail((1300, 1000))
+                    im.info.pop("exif", None)
                 else:
+                    item["meta"] = images.metadata(im)
                     require(
                         im.width * im.height <= 24_000_000, "编辑画布上限 2400 万像素，先用转换页缩小图片"
                     )
