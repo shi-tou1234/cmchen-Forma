@@ -404,6 +404,8 @@ class Convert(QWidget):
         self.sample_btn.setCheckable(True)
         self.sample_btn.toggled.connect(self.update_sample)
         self.sample_btn.hide()
+        self.sample_routes = {}
+        self.active_sample = None
         self.removebtn = btn("移出列表", self.remove, "quiet")
         left.addWidget(row(self.inspectbtn, self.sample_btn, None, self.removebtn))
         self.hint = lbl("", "alert", True)
@@ -427,6 +429,10 @@ class Convert(QWidget):
         self.slides = SlideOptions()
         self.slides.changed.connect(self.review_options)
         self.slides.changed.connect(self.update_sample)
+        self.bind_sample(
+            "pptx", ("txt", "md"), "提取内容", self.slide_preview,
+            lambda item: self.slide_preview.select(item, self.target.currentData(), self.slides.options()),
+        )
         props.addWidget(self.slides)
         self.split = SplitOptions(allow_manual=False)
         self.split.changed.connect(self.review_options)
@@ -436,6 +442,10 @@ class Convert(QWidget):
         self.sheets = SheetOptions()
         self.sheets.changed.connect(self.review_options)
         self.sheets.changed.connect(self.update_sample)
+        self.bind_sample(
+            "xlsx", ("csv",), "数据", self.sample,
+            lambda item: self.sample.select(item, self.sheets.picker.currentData() or 1),
+        )
         props.addWidget(self.sheets)
         self.direction = combo(["上下拼接", "左右拼接"])
         props.addWidget(self.direction)
@@ -814,11 +824,11 @@ class Convert(QWidget):
         self.split.setVisible(t == "split")
         self.ocr.setVisible(pdf and t in ("txt", "md", "docx"))
         sheet_data = t == "csv" and kinds == {"xlsx"}
-        self.sample_btn.setVisible(total == 1 and (sheet_data or bool(self.slides.scope)))
+        self.sample_btn.setVisible(self.sample_route() is not None)
         if self.sample_btn.isHidden():
             self.sample_btn.setChecked(False)
         self.sheets.set_items(active if sheet_data else [])
-        if not self.sample_btn.isHidden() and (self.slides.scope or not self.sample_btn.isChecked()):
+        if not self.sample_btn.isHidden():
             self.update_sample()
         self.frame.setVisible(t == "animate")
         self.direction.setVisible(t == "join")
@@ -985,23 +995,27 @@ class Convert(QWidget):
             table.blockSignals(False)
             table.scrollToItem(table.item(dest, 0))
 
+    def bind_sample(self, kind, formats, name, widget, select):
+        for target in formats:
+            self.sample_routes[kind, target] = (name, widget, select)
+
+    def sample_route(self):
+        if len(self.items) == 1:
+            return self.sample_routes.get((self.items[0]["kind"], self.target.currentData()))
+
     def update_sample(self, *_):
-        slide = bool(self.slides.scope)
-        sheet = self.target.currentData() == "csv" and len(self.items) == 1 and self.items[0]["kind"] == "xlsx"
-        show = self.sample_btn.isChecked() and len(self.items) == 1 and (slide or sheet)
-        self.sample_btn.setText(("收起" if show else "查看") + ("提取内容" if slide else "数据"))
+        name, widget, select = self.sample_route() or ("数据", None, None)
+        show = self.sample_btn.isChecked() and widget is not None
+        self.sample_btn.setText(("收起" if show else "查看") + name)
         self.cover.setVisible(not show)
         self.file_desc.setVisible(not show)
         margin = 12 if show else 19
         self.card.layout().setContentsMargins(margin, margin, margin, margin)
-        if show and slide:
-            self.slide_preview.select(self.items[0], self.target.currentData(), self.slides.options())
-        elif self.slide_preview.source:
-            self.slide_preview.reset()
-        if show and sheet:
-            self.sample.select(self.items[0], self.sheets.picker.currentData() or 1)
-        elif self.sample.source:
-            self.sample.reset()
+        if self.active_sample and (not show or self.active_sample is not widget):
+            self.active_sample.reset()
+        self.active_sample = widget if show else None
+        if show:
+            select(self.items[0])
 
     def inspect(self, index=None):
         active = [self.items[index]] if index is not None else self.current_items()
