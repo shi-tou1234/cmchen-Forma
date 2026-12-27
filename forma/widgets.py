@@ -528,11 +528,21 @@ def preview_images(parent, data=None, *, series=()):
     dialog.deleteLater()
 
 
+def preview_csv(parent, series):
+    from .csvpreview import CSVPreview
+
+    dialog = CSVPreview(parent, series)
+    dialog.exec()
+    dialog.deleteLater()
+
+
 def preview(parent, path, pw="", *, series=()):
     from .core import IMAGE
 
     if Path(path).suffix.lower() == ".zip":
         return open_folder(path)
+    if not series and Path(path).suffix.lower() == ".csv":
+        return preview_csv(parent, [path])
     data = probe(
         parent, [path], "preview", pw=pw, pdf_only=bool(series), engine=getattr(parent.window(), "engine", "auto")
     )

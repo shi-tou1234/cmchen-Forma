@@ -8,31 +8,29 @@ from .pdfview import Sheet
 from .widgets import Worker, focus_input
 
 
-class ResultPreview(QDialog):
+class PreviewDialog(QDialog):
     def __init__(self, parent, series):
         super().__init__(parent)
         self.series = series
-        self.scroll = QScrollArea()
-        self.sheet = Sheet(self.scroll)
         self.worker = None
         self.mtimes = {}
         self.delay = QTimer(self)
         self.delay.setSingleShot(True)
         self.delay.timeout.connect(self.load)
 
-    def setup_navigation(self, position):
-        # Return commits the page or image number without clicking a dialog button.
+    def setup_navigation(self, position, *, file_keys=False):
+        # Return commits the position without clicking a dialog button.
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
         if position is not None:
-            QShortcut(QKeySequence("PgUp"), self, activated=position.stepDown)
-            QShortcut(QKeySequence("PgDown"), self, activated=position.stepUp)
+            modifier = "Ctrl+" if file_keys else ""
+            QShortcut(QKeySequence(modifier + "PgUp"), self, activated=position.stepDown)
+            QShortcut(QKeySequence(modifier + "PgDown"), self, activated=position.stepUp)
             QShortcut(QKeySequence("Ctrl+G"), self, activated=lambda: focus_input(position))
         window = self.parentWidget().window()
         self.resize(min(860, window.width()), min(740, window.height() - 26))
 
     def schedule(self):
-        self.sheet.hide()
         if self.worker:
             self.worker.stop.set()
         self.delay.start(80)
@@ -65,6 +63,27 @@ class ResultPreview(QDialog):
     def load_error(self, message):
         self.status.setText(message[:160])
 
+    def done(self, result):
+        self.delay.stop()
+        if self.worker:
+            self.worker.stop.set()
+            self.worker.wait()
+            self.worker = None
+        super().done(result)
+
+
+class ResultPreview(PreviewDialog):
+    """Rendered PDF pages and image previews."""
+
+    def __init__(self, parent, series):
+        super().__init__(parent, series)
+        self.scroll = QScrollArea()
+        self.sheet = Sheet(self.scroll)
+
+    def schedule(self):
+        self.sheet.hide()
+        super().schedule()
+
     def show_image(self, result):
         self.mtimes[self.path] = result["items"][0]["mtime"]
         pm = QPixmap()
@@ -74,11 +93,3 @@ class ResultPreview(QDialog):
         self.scroll.verticalScrollBar().setValue(0)
         self.scroll.horizontalScrollBar().setValue(0)
         return pm
-
-    def done(self, result):
-        self.delay.stop()
-        if self.worker:
-            self.worker.stop.set()
-            self.worker.wait()
-            self.worker = None
-        super().done(result)

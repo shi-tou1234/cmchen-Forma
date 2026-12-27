@@ -3,9 +3,16 @@
 import csv
 
 import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QAbstractItemView, QInputDialog
 
 from forma.engine import execute
 from forma.jobs import run
+from test_pdf_preview import inspect_preview
+from test_sheet_preview import select_csv
+from test_sheets import sample
+from test_ui import app as app, saved_files, wait_for, win as win
 
 
 def preview_csv(path, **options):
@@ -76,3 +83,76 @@ def test_csv_preview_refuses_missing_replaced_or_modified_files(tmp_path):
     src.write_bytes(b"007,yes\n")
     with pytest.raises(ValueError, match="已变更"):
         execute(dict(job, mtimes=[0]), tmp_path)
+
+
+@pytest.fixture(autouse=True)
+def no_file_picker(monkeypatch):
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *args: ("", False))
+
+
+def test_csv_result_switches_between_raw_and_sample_in_a_compact_window(win, app, tmp_path):
+    path = tmp_path / ("材料归档台账" * 12 + ".csv")
+    path.write_bytes(("编号;内容\n0009;<b>按字面显示</b>\n" + "0033;核对\n" * 5000).encode())
+    original = path.read_bytes()
+    win.set_motion(True)
+    win.dark.setCurrentIndex(1)
+    win.resize(360, 600)
+    app.processEvents()
+
+    def inspect(dialog):
+        grid = dialog.grid
+        table = grid.table
+        wait_for(app, lambda: table.rowCount() == 100)
+        assert dialog.width() <= 360 and dialog.height() <= 600
+        assert table.isVisible() and table.viewport().height() >= 3 * table.rowHeight(0)
+        assert table.editTriggers() == QAbstractItemView.NoEditTriggers
+        assert "100 行" in grid.status.text() and "分号" in dialog.separator.currentText()
+        table.setCurrentCell(1, 1)
+        assert "B2" in grid.value.text() and "&lt;b&gt;" in grid.value.toolTip()
+        dialog.toggle.click()
+        assert not grid.isVisible() and dialog.raw.isReadOnly() and dialog.raw.isVisible()
+        assert dialog.raw.toPlainText().startswith("编号;内容\n0009;<b>")
+        assert "3 万" in dialog.status.text()
+        dialog.toggle.click()
+        assert table.currentRow() == 1
+        dialog.separator.setCurrentIndex(dialog.separator.findData(","))
+        assert table.rowCount() == 0 and not dialog.raw.toPlainText()
+        wait_for(app, lambda: table.columnCount() == 1)
+        assert table.item(1, 0).text() == "0009;<b>按字面显示</b>"
+
+    inspect_preview(win, path, inspect)
+    assert path.read_bytes() == original
+
+
+def test_exported_sheet_series_can_be_checked_in_one_read_only_dialog(win, app, tmp_path):
+    src = sample(tmp_path, hidden_first=True)
+    view = win.home
+    select_csv(view, src)
+    view.sheets.picker.setCurrentIndex(view.sheets.picker.findData("all"))
+    paths = saved_files(win, app, view.start)
+    win.goto(4)
+    win.tasks.table.selectRow(0)
+
+    def inspect(dialog):
+        table = dialog.grid.table
+        wait_for(app, lambda: table.rowCount() == 2)
+        assert dialog.files.count() == 3 and paths[0].name in dialog.files.currentText()
+        assert not dialog.previous.isEnabled() and dialog.next.isEnabled()
+        assert table.item(1, 1).text() == '带"引号",逗号\n和换行'
+        table.setFocus()
+        QTest.keyClick(table, Qt.Key_PageDown, Qt.ControlModifier)
+        assert not table.rowCount() and not dialog.grid.value.text()
+        wait_for(app, lambda: table.rowCount() == 3)
+        assert dialog.position.value() == 2 and table.item(1, 0).text() == "0009"
+        assert table.item(2, 1).text() == "'=文本"
+        dialog.next.click()
+        wait_for(app, lambda: "空白" in dialog.grid.status.text())
+        assert not table.rowCount() and not dialog.next.isEnabled()
+        QTest.keyClick(dialog, Qt.Key_G, Qt.ControlModifier)
+        QTest.keyClicks(dialog.position, "1")
+        QTest.keyClick(dialog.position, Qt.Key_Return)
+        wait_for(app, lambda: table.rowCount() == 2)
+        assert paths[0].name in dialog.windowTitle()
+
+    inspect_preview(win, paths[0], inspect, from_history=True)
+    assert "0009" not in win.settings.value("history", "")

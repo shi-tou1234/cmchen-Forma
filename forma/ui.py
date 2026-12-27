@@ -78,6 +78,7 @@ from .widgets import (
     open_folder,
     panel,
     preview,
+    preview_csv,
     preview_images,
     probe,
     row,
@@ -1328,6 +1329,8 @@ class Tasks(QWidget):
             return
         paths = r["paths"]
         path = paths[0]
+        if all(p.lower().endswith(".csv") for p in paths):
+            return preview_csv(self, paths)
         if len(paths) > 1 and all(p.lower().endswith((".png", ".jpg", ".jpeg", ".webp")) for p in paths):
             return preview_images(self, series=paths)
         series = paths if r.get("split") else ()
