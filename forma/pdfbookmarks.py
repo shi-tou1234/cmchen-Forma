@@ -16,16 +16,32 @@ def has_bookmarks(doc):
         return False
 
 
-def remap(rows, mapping):
-    levels = []
-    for level, title, original in rows:
-        # Even a discarded row ends the previous sibling's subtree.
-        # Promote descendants of omitted parents to the nearest kept one.
-        while levels and levels[-1] >= level:
-            levels.pop()
-        if original in mapping and title.strip():
-            levels.append(level)
-            yield [len(levels), title, mapping[original]]
+class Outline:
+    """Index the page destinations and the end of each subtree once per input."""
+
+    def __init__(self, rows):
+        self.rows = rows
+        self.by_page = {}
+        self.ends = [len(rows)] * len(rows)
+        ancestors = []
+        for i, (level, title, page) in enumerate(rows):
+            # Even a discarded row ends the previous sibling's subtree.
+            while ancestors and rows[ancestors[-1]][0] >= level:
+                self.ends[ancestors.pop()] = i
+            ancestors.append(i)
+            if page > 0 and title.strip():
+                self.by_page.setdefault(page, []).append(i)
+
+    def remap(self, mapping):
+        # Revisit only this part's entries, in the original outline order.
+        indices = sorted(i for page in mapping for i in self.by_page.get(page, ()))
+        ends = []
+        for i in indices:
+            while ends and ends[-1] <= i:
+                ends.pop()
+            ends.append(self.ends[i])
+            _, title, page = self.rows[i]
+            yield [len(ends), title, mapping[page]]
 
 
 def preview_bookmarks(doc, item):
@@ -34,12 +50,12 @@ def preview_bookmarks(doc, item):
     if not has_bookmarks(doc):
         return
     try:
-        rows = doc.get_toc()
+        outline = Outline(doc.get_toc())
     except OUTLINE_ERRORS:
         item["bookmark_error"] = True
         return
     pages = {n: n for n in range(1, len(doc) + 1)}
-    for level, title, page in remap(rows, pages):
+    for level, title, page in outline.remap(pages):
         if len(labels) >= MAX_PAGES:
             item["bookmarks_truncated"] = True
             break
@@ -67,10 +83,10 @@ class Bookmarks:
                 # The simple form contains only level, title and a local page
                 # number. External actions have no positive page to map.
                 try:
-                    self.outlines[source] = self.inputs[source].get_toc()
+                    self.outlines[source] = Outline(self.inputs[source].get_toc())
                 except OUTLINE_ERRORS as exc:
                     raise ValueError("无法读取书签，请关闭「保留 PDF 书签」后重试。") from exc
-            result.extend(remap(self.outlines[source], mapping))
+            result.extend(self.outlines[source].remap(mapping))
         if result:
             try:
                 doc.set_toc(result)

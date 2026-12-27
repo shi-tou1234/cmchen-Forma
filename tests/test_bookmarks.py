@@ -11,6 +11,7 @@ from PySide6.QtTest import QTest
 from forma.core import PDFOUT
 from forma.engine import execute
 from forma.jobs import run
+from forma.pdfbookmarks import Bookmarks
 from test_pdf_preview import inspect_preview
 from test_ui import app as app, saved_files, wait_for, win as win
 
@@ -59,6 +60,30 @@ def test_skipped_ancestors_do_not_expose_their_titles_or_capture_later_siblings(
     (output,), _ = export(tmp_path, [src], pages=pages, bookmarks=True)
     with fitz.open(output) as result:
         assert result.get_toc() == [[1, "甲", 4], [2, "甲的内容", 3], [1, "独立章节", 2], [2, "子项", 1]]
+
+
+def test_many_split_parts_index_each_input_outline_once(monkeypatch):
+    class Rows(list):
+        scans = 0
+
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+
+    rows = Rows()
+    for page in range(1, 101):
+        rows.extend([[1, f"章 {page}", page], [2, "小节", page], [3, "跨页", page + 1]])
+    with fitz.open() as src:
+        monkeypatch.setattr(src, "get_toc", lambda: rows)
+        bookmarks = Bookmarks([src])
+        for page in range(1, 101):
+            with fitz.open() as part:
+                part.new_page()
+                bookmarks.apply(part, [[0, page - 1, 0]])
+                expected = [[1, "跨页", 1]] if page > 1 else []
+                assert part.get_toc() == expected + [[1, f"章 {page}", 1], [2, "小节", 1]]
+    assert rows.scans == 1
+    assert bookmarks.count == 299
 
 
 def test_combined_sources_follow_first_exported_page_and_skip_photos(tmp_path):
