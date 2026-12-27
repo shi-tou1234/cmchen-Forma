@@ -84,8 +84,9 @@ def test_tiff_choices_show_page_count_and_warn_about_a_single_page(win, app, tmp
     assert "3 页" in home.file_desc.text()
     home.target.setCurrentIndex(home.outputs.index("png"))
     assert "只取第一页" in home.hint.text() and "第一页" in home.inspectbtn.text()
+    assert "每页转成 PNG 图片" in home.hint.text()
     home.target.setCurrentIndex(home.outputs.index("frames"))
-    assert home.hint.isHidden()
+    assert home.hint.isHidden() and "3 张 PNG" in home.msg.text()
     home.folder.setText(str(tmp_path))
     outputs = saved_files(win, app, home.start)
     assert [p.name for p in outputs] == [f"扫描件-{n:04}.png" for n in range(1, 4)]
