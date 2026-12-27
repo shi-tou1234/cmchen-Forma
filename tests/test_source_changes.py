@@ -251,6 +251,72 @@ def test_sheet_sample_never_reads_cells_from_a_replacement_with_the_same_time(wi
     assert "已变更" in display.status.text() and not display.table.rowCount()
 
 
+@pytest.mark.parametrize("route", ["image", "pdf", "document", "compare"])
+def test_switching_workspaces_does_not_silently_open_a_different_file(
+    win, app, tmp_path, monkeypatch, route
+):
+    from PIL import Image
+    from PySide6.QtWidgets import QDialog
+
+    from forma import widgets
+    from test_pdf_preview import sample
+    from test_pdf_retry import manual
+    from test_ui import wait_for
+
+    if route in ("image", "compare"):
+        path = tmp_path / "原件.png"
+        Image.new("RGB", (8, 8), "blue").save(path)
+        other = tmp_path / "替换.png"
+        Image.new("RGB", (20, 10), "teal").save(other)
+        new = other.read_bytes()
+    elif route == "pdf":
+        path = sample(tmp_path)
+        new = manual(tmp_path, ["First"]).read_bytes()
+    else:
+        path = tmp_path / "报告.txt"
+        path.write_bytes(b"first")
+        new = b"replaced draft"
+    view = win.home
+    view.open([str(path)])
+    replace_preserving_time(path, new)
+    dialogs = []
+    monkeypatch.setattr(widgets, "warn", lambda parent, msg: win.message(msg))
+    monkeypatch.setattr(QDialog, "exec", lambda dialog: dialogs.append(dialog.windowTitle()) or QDialog.Rejected)
+    if route == "compare":
+        view.target.setCurrentIndex(view.outputs.index("jpg"))
+        view.compare_btn.click()
+    else:
+        view.inspect()
+    wait_for(app, lambda: win.reader is None)
+    assert not dialogs and "已变更" in win.notice_label.text()
+    assert not win.editor.layers and not win.pdf.pages.count() and not win.tasks.rows
+    assert path.read_bytes() == new and view.items[0]["bytes"] != len(new)
+
+
+def test_pdf_retry_after_password_prompt_keeps_the_original_import_check(win, app, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog
+
+    from test_pdf_preview import sample
+    from test_pdf_retry import manual
+    from test_ui import wait_for
+
+    path = sample(tmp_path, "key")
+    alternative = manual(tmp_path, ["Not the previewed file"], password="key")
+    win.home.open([str(path)])
+    asked = []
+
+    def supply(*args):
+        asked.append(True)
+        replace_preserving_time(path, alternative.read_bytes())
+        return "key", True
+
+    monkeypatch.setattr(QInputDialog, "getText", supply)
+    win.home.inspect()
+    wait_for(app, lambda: win.reader is None)
+    assert asked == [True] and not win.pdf.pages.count()
+    assert "已变更" in win.notice_label.text() and "key" not in win.settings.value("history", "")
+
+
 def test_same_size_image_replacement_stays_hidden_until_explicit_reload(win, app, tmp_path):
     from PIL import Image
     from PySide6.QtCore import Qt

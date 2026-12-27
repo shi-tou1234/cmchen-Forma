@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QDialog, QHeaderView, QLineEdit, QSlider, QTableVi
 from .core import local, reserve_name, safe_name, size
 from .errors import OUTPUT_FOLDER, FormaError, error_text
 from .motion import Check, color
+from .sources import source_checks
 from .widgets import Elided, box, btn, lbl, probe, row, spin, warn
 
 
@@ -50,7 +51,9 @@ class SplitView(QWidget):
 def compare(page):
     item = page.current_items()[0]
     fmt = page.target.currentData()
-    data = probe(page, [item["path"]], "compare", format=fmt, settings=page.options_for_save())
+    data = probe(
+        page, [item["path"]], "compare", checks=source_checks([item]), format=fmt, settings=page.options_for_save()
+    )
     if not data:
         return
     stats = data["items"][0]
