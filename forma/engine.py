@@ -90,18 +90,24 @@ def save_cover(work, path, kind, doc=None):
         image.save(work / "cover.png", compress_level=1)
 
 
+def text_preview(paths, opts, mtimes):
+    from .textreader import read_part
+
+    require(opts.get("view") == "preview" and len(paths) == 1, "每次预览一份文本。")
+    try:
+        item = source_info(paths[0], "txt")
+        require(not mtimes or mtimes == [item["mtime"]], "文本已变更，请重新读取。")
+        item.update(read_part(paths[0], opts))
+        current = paths[0].stat()
+    except FileNotFoundError as error:
+        raise ValueError("文本文件已移动或不存在，请检查所在目录。") from error
+    require(current.st_mtime_ns == item["mtime"] and current.st_size == item["bytes"], "文本已变更，请重新读取。")
+    return {"items": [item]}
+
+
 def probe(paths, opts, work, progress):
     rows = []
     mode = opts.get("view", "")
-    if opts.get("text_only"):
-        from .textreader import read_part
-
-        require(mode == "preview" and len(paths) == 1, "每次预览一份文本。")
-        item = source_info(paths[0], "txt")
-        item.update(read_part(paths[0], opts))
-        current = paths[0].stat()
-        require(current.st_mtime_ns == item["mtime"] and current.st_size == item["bytes"], "文本已变更，请重新读取。")
-        return {"items": [item]}
     if mode == "pdf":
         return pdf_thumbnails(paths, opts, work, progress)
     if opts.get("csv_only"):
@@ -258,7 +264,7 @@ def execute(job, work, progress=lambda n: None):
     if target == "probe" and o.get("csv_only"):
         require(all(p.is_file() for p in paths), "CSV 已移动或不存在，请检查所在目录。")
     if target == "probe" and o.get("text_only"):
-        require(all(p.is_file() for p in paths), "文本文件已移动或不存在，请检查所在目录。")
+        return text_preview(paths, o, job.get("mtimes"))
     if job.get("mtimes"):
         require([p.stat().st_mtime_ns for p in paths] == job["mtimes"], "源文件已变更，请重新导入")
     if target == "probe":

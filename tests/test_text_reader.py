@@ -141,7 +141,8 @@ def test_repeated_search_returns_only_one_location_and_a_bounded_text_window(tmp
     assert "matches" not in item and len(item["text"]) == 10_000
 
 
-def test_replacement_during_read_cannot_be_shown_as_the_original_version(tmp_path, monkeypatch):
+@pytest.mark.parametrize("removed, message", [(False, "已变更"), (True, "文本文件已移动")])
+def test_replacement_during_read_cannot_be_shown_as_the_original_version(tmp_path, monkeypatch, removed, message):
     from forma import textreader
 
     path = tmp_path / "归档.txt"
@@ -150,9 +151,12 @@ def test_replacement_during_read_cannot_be_shown_as_the_original_version(tmp_pat
 
     def replace_while_reading(src):
         text = read_text(src)
-        src.write_bytes(b"updated")
+        if removed:
+            src.rename(src.with_name("已移走.txt"))
+        else:
+            src.write_bytes(b"updated")
         return text
 
     monkeypatch.setattr(textreader, "read_text", replace_while_reading)
-    with pytest.raises(ValueError, match="已变更"):
+    with pytest.raises(ValueError, match=message):
         read(path, query="first")
