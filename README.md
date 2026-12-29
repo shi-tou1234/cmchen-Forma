@@ -55,12 +55,13 @@ Windows x64 · Python 3.13 · [查看当前版本](forma/__init__.py)
 
 ### 使用发行包
 
-发行包由构建脚本在本地生成，不随源码仓库提交。解压后打开 **Forma/Forma.exe** 即可，无需注册或安装服务。
+发行包由构建脚本在本地生成，不随源码仓库提交。GitHub Releases 同时提供安装程序和便携包。
 
-- **完整版**（`Forma-Windows-x64.zip`）：内置 LibreOffice，可直接转换 Word、Excel、PowerPoint 等办公文档。
-- **精简版**（`Forma-no-Office-x64.zip`）不内置 LibreOffice。可使用本机 Microsoft Office 或 WPS 的对应组件预览 DOCX、XLSX、PPTX 和导出 PDF。没有办公套件时仍能进行基础文字转换、XLSX 与 CSV 互转、PPTX 提取文字。详见[格式矩阵](docs/格式矩阵.md)。
+- **安装版**（`Forma-Setup-<版本>-x64.exe`）：为当前用户安装完整版到 `%LOCALAPPDATA%\Programs\Forma`，创建桌面和开始菜单快捷方式，可在 Windows 设置中卸载。已有 Forma 时需先退出并卸载旧版。
+- **完整便携版**（`Forma-Windows-x64.zip`）：内置 LibreOffice，可直接转换 Word、Excel、PowerPoint 等办公文档。解压后打开 **Forma/Forma.exe** 即可，无需注册或安装服务。
+- **精简便携版**（`Forma-no-Office-x64.zip`）不内置 LibreOffice。可使用本机 Microsoft Office 或 WPS 的对应组件预览 DOCX、XLSX、PPTX 和导出 PDF。没有办公套件时仍能进行基础文字转换、XLSX 与 CSV 互转、PPTX 提取文字。详见[格式矩阵](docs/格式矩阵.md)。
 
-请保留整个 Forma 文件夹，不要只移动 exe，建议解压到较短的本地路径。默认保存到系统「文档」下的 Forma 文件夹，可在设置中更改。
+使用便携包时请保留整个 Forma 文件夹，不要只移动 exe，建议解压到较短的本地路径。默认保存到系统「文档」下的 Forma 文件夹，可在设置中更改。
 
 ### 从源码运行
 
@@ -92,7 +93,7 @@ python -m venv .env
 | [格式矩阵](docs/格式矩阵.md) | 各输入类型的可输出格式、引擎与限制 |
 | [设计与调研](docs/设计与调研.md) | 目标用户、竞品分析、技术选型、性能对照与路线 |
 | [协作开发](docs/协作开发.md) | 直接提交与自检、用户体验与动效规范、历史审查、兼容性回归和变更记录 |
-| [构建](docs/构建.md) | 环境准备、本地引擎装配、测试与便携打包 |
+| [构建](docs/构建.md) | 环境准备、本地引擎装配、测试、便携打包与安装程序 |
 | [1.1 体验与验证](docs/archive/1.1/体验与验证.md) | 1.1 初版改动与验证记录（归档） |
 | [依赖与许可](docs/依赖与许可.md) | 第三方组件版本、上游链接、许可证与再分发注意事项 |
 | [1.0 验证记录](docs/archive/1.0/验证记录.md) | 初版实测范围与限制（归档） |
@@ -142,6 +143,7 @@ python -m venv .env
 │   ├── build_app.py        # 生成多尺寸图标并打包主程序
 │   ├── bundle_files.py     # 筛选源码、文档、应用资源和许可文件
 │   ├── build_heif.py       # 打包独立 HEIF 工具
+│   ├── build_setup.py      # 生成按当前用户安装的 NSIS 安装程序
 │   ├── unpack_office.py    # 从官方 MSI 解包 LibreOffice
 │   └── assemble.py         # 装配引擎、许可清单、源码包与发行压缩包
 ├── assets/                 # 自制图标与 OCR 语言数据
@@ -169,16 +171,17 @@ $out = "dist-$(Get-Date -Format yyyyMMdd-HHmmss)"
 .\.env\Scripts\python.exe tools/assemble.py engines $out
 .\.env\Scripts\python.exe tests/check_bundle.py "$out/Forma/Forma.exe" --variant full
 .\.env\Scripts\python.exe tools/assemble.py archive $out
+.\.env\Scripts\python.exe tools/build_setup.py $out
 ```
 
-`tools/assemble.py archive` 会在输出目录生成 `Forma-Windows-x64.zip`、`Forma-no-Office-x64.zip`、`Forma-source.zip` 与 `SHA256SUMS.txt`。`build/`、`dist*/`、`LibreOffice/`、虚拟环境与日志均为本地构建产物，已在 `.gitignore` 中排除。
+前四条在输出目录生成 `Forma-Windows-x64.zip`、`Forma-no-Office-x64.zip`、`Forma-source.zip` 与 `SHA256SUMS.txt`。安装程序由 NSIS 3 的 `makensis` 编译，生成 `Forma-Setup-<版本>-x64.exe` 并把校验值补进 `SHA256SUMS.txt`；`makensis` 按 PATH、`MAKENSIS` 环境变量或 `--makensis` 参数的顺序查找。`build/`、`dist*/`、`LibreOffice/`、虚拟环境与日志均为本地构建产物，已在 `.gitignore` 中排除。
 
 在 Git 工作区构建时，打包脚本从当前提交取得项目文件名，再读取工作区内容。归档前请核对工作区和[文件范围](docs/构建.md#打包输入)。
 
 ## 已知限制
 
 - PDF 转 Word 会重新排版，公式、表格、手写和复杂版式需人工复核；裁剪后的 PDF 可能仍保留隐藏内容。
-- 仅适配 Windows x64 的便携包经过验证；程序未签名，无安装器，不提供英文界面。
+- 仅适配 Windows x64；程序与安装包未签名，不提供英文界面。安装程序只为当前用户安装，不改变文件关联。
 - 原文件被替换后可再次拖入，点[更新列表](docs/使用说明.md#源文件有变动时)保留原位置。程序通过文件属性检查变动，未逐字节比较内容。
 - RAW 只验证了合成 DNG 样本，真实机型支持取决于 LibRaw；不支持完整 Layer / 智能对象还原。
 - 预览用于核对当前页的可见改动，最终效果以成品为准。编辑图片时，`Ctrl + S` 合并可见图层保存图片，`Ctrl + Shift + S` 另存可继续编辑的 `.forma` 工程。工程保留隐藏层和透明像素，分享前请检查每个图层。

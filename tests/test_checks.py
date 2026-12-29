@@ -83,6 +83,42 @@ def test_build_version_is_a_portable_exe_resource(tmp_path):
     assert info.toRaw()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows installer")
+def test_setup_script_covers_bundled_files_and_checksums(tmp_path):
+    from forma import __version__
+    from tools import build_setup
+
+    folder = tmp_path / "dist"
+    bundle = folder / "Forma"
+    (bundle / "_internal" / "assets").mkdir(parents=True)
+    (bundle / "_internal" / "assets" / "a$b.svg").write_bytes(b"asset")
+    (bundle / "Forma.exe").write_bytes(b"exe")
+    icon = tmp_path / "forma.ico"
+    icon.write_bytes(b"icon")
+    output = folder / f"Forma-Setup-{__version__}-x64.exe"
+
+    script = build_setup.nsis_script(folder, __version__, output, icon)
+    assert f'Name "Forma {__version__}"' in script
+    assert f'!define MUI_WELCOMEPAGE_TITLE "安装 Forma {__version__}"' in script
+    assert f'VIProductVersion "{_version_numbers(__version__)}"' in script
+    assert 'Delete "$INSTDIR\\_internal\\assets\\a$$b.svg"' in script
+    assert 'Delete "$INSTDIR\\Forma.exe"' in script
+    assert script.index('RMDir "$INSTDIR\\_internal\\assets"') < script.index('RMDir "$INSTDIR\\_internal"')
+    assert 'DeleteRegKey HKCU "${KEY}"' in script
+    assert r'Delete "$DESKTOP\Forma.lnk"' in script
+    assert f'WriteRegStr HKCU "${{KEY}}" "DisplayVersion" "{__version__}"' in script
+
+    checksums = folder / "SHA256SUMS.txt"
+    checksums.write_text("a  Forma-source.zip\nb  Forma-Setup-1.0-x64.exe\n", encoding="utf-8")
+    build_setup.update_checksums(folder, output.name, "c")
+    assert checksums.read_text("utf-8") == f"a  Forma-source.zip\nc  {output.name}\n"
+
+
+def _version_numbers(version):
+    parts = tuple(map(int, version.split(".")))
+    return ".".join(str(part) for part in parts + (0,) * (4 - len(parts)))
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows package")
 @pytest.mark.parametrize("stale", [False, True])
 def test_missing_or_stale_exe_metadata_blocks_packaging(tmp_path, monkeypatch, stale):
