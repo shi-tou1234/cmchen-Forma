@@ -7,8 +7,10 @@ from contextlib import ExitStack, suppress
 from pathlib import Path
 
 from .core import (
+    COMBINED,
     DOCS,
     IMAGE,
+    LOSSY,
     MAX_FILENAME_UNITS,
     MAX_OUTPUT,
     MAX_PACK_FILES,
@@ -16,9 +18,12 @@ from .core import (
     MAX_WORKSPACE_PAGES,
     PDF_INPUTS,
     PDFOUT,
+    check_pixels,
     choices,
     detect,
     local,
+    read_text,
+    renderer,
     require,
     reserve_name,
     safe_name,
@@ -74,17 +79,22 @@ def pdf_thumbnails(paths, rows, opts, work, progress):
     return {"items": rows}
 
 
-def save_cover(work, path, kind, doc=None):
-    import pymupdf
-
-    from . import images, pdf
+def save_cover(work, source, kind):
+    from . import images
 
     # A failed thumbnail must not prevent a valid file from being imported.
-    with suppress(ValueError, RuntimeError, OSError, pymupdf.mupdf.FzErrorBase):
-        if doc is not None:
-            image = pdf.render(doc[0], width=920, height=920)
+    errors = (ValueError, RuntimeError, OSError)
+    if kind in ("pdf", "svg"):
+        import pymupdf
+
+        errors += (pymupdf.mupdf.FzErrorBase,)
+    with suppress(*errors):
+        if kind == "pdf":
+            from . import pdf
+
+            image = pdf.render(source[0], width=920, height=920)
         else:
-            image = images.load(path, kind)
+            image = images.svg(source, 0) if kind == "svg" else images.oriented_rgba(source)
             image.thumbnail((920, 920))
         image.save(work / "cover.png", compress_level=1)
 
@@ -121,8 +131,6 @@ def probe(paths, opts, work, progress, job):
     if mode == "pdf":
         return pdf_thumbnails(paths, sources, opts, work, progress)
     cover = not mode and opts.get("cover") and len(paths) == 1
-    if mode and mode not in ("sheet", "slide"):
-        from . import images, pdf
     for i, path in enumerate(paths):
         progress(int(i / len(paths) * 90))
         try:
@@ -150,7 +158,7 @@ def probe(paths, opts, work, progress, job):
                 from .sheets import worksheet_info
 
                 item.update(worksheet_info(path))
-            if not mode and k == "pdf":
+            elif not mode and k == "pdf":
                 import pymupdf
 
                 from .pdfbookmarks import has_bookmarks
@@ -163,23 +171,20 @@ def probe(paths, opts, work, progress, job):
                         item["count"] = len(pdf_file)
                         item["has_bookmarks"] = has_bookmarks(pdf_file)
                         if cover and 0 < len(pdf_file) <= MAX_PAGES:
-                            save_cover(work, path, k, pdf_file)
-            if not mode and k in ("png", "jpg", "gif", "webp", "bmp", "tiff", "avif", "ico"):
-                from PIL import Image
+                            save_cover(work, pdf_file, k)
+            elif not mode and k in ("png", "jpg", "gif", "webp", "bmp", "tiff", "avif", "ico"):
+                from . import images
 
-                from .core import check_pixels
-                from .images import raster_flags, tiff_count
-
-                with Image.open(
-                    path, formats=["PNG", "JPEG", "GIF", "WEBP", "BMP", "TIFF", "AVIF", "ICO"]
-                ) as header:
+                with images.open_raster(path) as header:
                     check_pixels(*header.size)
                     item["dims"] = list(header.size)
-                    item.update(raster_flags(header))
+                    item.update(images.raster_flags(header))
                     if k == "tiff" and item["animated"]:
                         # MAX_PAGES + 1 is a lower bound. Don't scan the rest of a huge file.
-                        item["count"] = tiff_count(header)
-            if cover and (item.get("dims") or k == "svg"):
+                        item["count"] = images.tiff_count(header)
+                    if cover:
+                        save_cover(work, header, k)
+            elif cover and k == "svg":
                 save_cover(work, path, k)
             if mode == "sheet":
                 from .sheets import preview_sheet
@@ -193,8 +198,10 @@ def probe(paths, opts, work, progress, job):
                 deck = SlideText(path, opts.get("format", "txt"), opts)
                 item["sample"] = deck.sample(opts.get("number", 1))
             elif mode == "compare" and k in IMAGE:
+                from . import images
+
                 fmt = opts["format"]
-                require(fmt in ("jpg", "webp", "avif", "heic", "heif"), "此格式不支持压缩对比")
+                require(fmt in LOSSY, "此格式不支持压缩对比")
                 settings = opts["settings"]
                 output = work / ("trial." + fmt)
                 before = images.load(path, k, settings.get("width", 0))
@@ -210,6 +217,8 @@ def probe(paths, opts, work, progress, job):
                 after.thumbnail((1360, 960))
                 after.save(work / "after.png", compress_level=1)
             elif mode in ("image", "preview") and k in IMAGE:
+                from . import images
+
                 if mode == "preview":
                     im = images.preview(path, k, item)
                 else:
@@ -221,6 +230,8 @@ def probe(paths, opts, work, progress, job):
                     )
                 im.save(work / "image.png", compress_level=1)
             elif mode in ("preview", "page") and k in PDF_INPUTS:
+                from . import images, pdf
+
                 with ExitStack() as stack:
                     index = opts.get("page", 0)
                     if k in IMAGE:
@@ -244,16 +255,13 @@ def probe(paths, opts, work, progress, job):
                         page = pdf.preview_page(d, item, opts, progress)
                     pdf.render(page, width=1100, height=1600).save(work / "image.png")
             elif mode == "preview" and k in ("txt", "csv", "md", "html"):
-                from .core import read_text
-
                 item["text"] = read_text(path)[:30_000]
             elif mode == "preview" and k in DOCS:
-                from .core import renderer
-
                 engine = opts.get("engine", "auto") if k in ("docx", "xlsx", "pptx") else "lo"
                 if renderer(k, engine):
                     import shutil
 
+                    from . import pdf
                     from .office import render_pdf
 
                     src = work / ("input." + k)
@@ -340,16 +348,20 @@ def execute(job, work, progress=lambda n: None):
         else:
             require(target in choices(kinds, o.get("engine", "auto")), "当前引擎不支持这组格式，请检查文件和设置")
             require(
-                len(paths) == 1 or target in ("merge", "animate", "join"),
+                len(paths) == 1 or target in COMBINED,
                 "批量任务需要逐个转换或明确指定合并方式",
             )
-        from . import images, office, pdf
-
         if workspace or kinds[0] == "pdf" or (kinds[0] in IMAGE and target in ("merge", "pdf")):
+            from . import pdf
+
             note = pdf.convert(paths, kinds, target, o, out, progress)
         elif kinds[0] in IMAGE:
+            from . import images
+
             note = images.convert(paths, kinds, target, o, out, progress)
         else:
+            from . import office
+
             note = office.convert(paths[0], kinds[0], target, o, out, progress, work)
     total = 0
     require(outputs, "没有生成文件")

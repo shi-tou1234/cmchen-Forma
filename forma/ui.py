@@ -1,6 +1,7 @@
 """Forma desktop shell and serial task queue."""
 
 from html import escape
+from itertools import islice
 import json
 import stat
 import sys
@@ -31,17 +32,18 @@ from PySide6.QtWidgets import (
     QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
-    QTableWidgetSelectionRange,
     QWidget,
 )
 
 from . import __version__, batch
 from .core import (
+    COMBINED,
     COM_APPS,
     DATA,
     ENGINES,
     IMAGE,
     IMAGE_SUFFIXES,
+    LOSSY,
     MAX_PACK_FILES,
     MAX_PAGES,
     MAX_WORKSPACE_PAGES,
@@ -49,6 +51,7 @@ from .core import (
     PDF_INPUTS,
     RASTER,
     TESS,
+    WITH_EXIF,
     choices,
     destination,
     has_project_suffix,
@@ -94,6 +97,7 @@ from .widgets import (
     probe,
     row,
     scroll,
+    select_rows,
     spin,
     symbol,
     theme,
@@ -264,9 +268,13 @@ def fill(w, index, values, tips=None):
     if index == w.rowCount():
         w.insertRow(index)
     for col, value in enumerate(values):
-        item = QTableWidgetItem(value)
+        item = w.item(index, col)
+        if item is None:
+            item = QTableWidgetItem(value)
+            w.setItem(index, col, item)
+        else:
+            item.setText(value)
         item.setToolTip(tips[col] if tips else value)
-        w.setItem(index, col, item)
 
 
 class Cover(QLabel):
@@ -694,11 +702,12 @@ class Convert(QWidget):
             self.table.viewport()._outgoing.clear()
         if n and n == self.table.rowCount():
             transition(self.card if n == 1 else self.table.viewport(), -4)
-        self.table.clearSelection()
         self.table.setRowCount(n)
         sortable = n > 1 and all(it["kind"] in PDF_INPUTS for it in self.items)
         self.table.setColumnHidden(3, not sortable)
         icons = {}
+        colors = {"image": "#259177", "pdf": "#cd7156", "doc": "#517aba"}
+        aliases = {"jpeg": "jpg", "tif": "tiff", "heif": "heic", "htm": "html", "markdown": "md"}
         for i, item in enumerate(self.items):
             p = Path(item["path"])
             k = item["kind"]
@@ -713,35 +722,27 @@ class Convert(QWidget):
                 info = f"{len(item['worksheets'])} 张可见工作表"
             elif item.get("dims"):
                 info = " × ".join(map(str, item["dims"]))
-            expected = {"jpeg": "jpg", "tif": "tiff", "heif": "heic", "htm": "html", "markdown": "md"}.get(
-                p.suffix[1:].lower(), p.suffix[1:].lower()
-            )
+            suffix = p.suffix[1:].lower()
+            expected = aliases.get(suffix, suffix)
             if expected != k and k != "raw":
                 info = "实际为 " + k.upper()
             summary = f"{len(item['worksheets'])} 张表" if item.get("worksheets") and expected == k else info
             tip = info if summary != info else k.upper()
-            fill(self.table, i, [p.name, summary, size(item["bytes"])], [str(p), tip, size(item["bytes"])])
-            key, color = (
-                ("image", "#259177")
-                if k in IMAGE
-                else ("pdf", "#cd7156")
-                if k == "pdf"
-                else ("doc", "#517aba")
-            )
+            length = size(item["bytes"])
+            fill(self.table, i, [p.name, summary, length], [str(p), tip, length])
+            key = "image" if k in IMAGE else "pdf" if k == "pdf" else "doc"
             if key not in icons:
-                icons[key] = icon(key, color)
+                icons[key] = icon(key, colors[key])
             self.table.item(i, 0).setIcon(icons[key])
             if n == 1:
                 self.file_title.setText(p.name)
                 self.file_title.setToolTip(p.name)
-                self.file_desc.setText("   ·   ".join(dict.fromkeys([k.upper(), info, size(item["bytes"])])))
+                self.file_desc.setText("   ·   ".join(dict.fromkeys([k.upper(), info, length])))
                 self.cover.show_picture(item.get("cover"))
                 if self.cover.original.isNull():
-                    self.cover.setPixmap(
-                        icon("lock" if item.get("locked") else key, color, 74).pixmap(74, 74)
-                    )
-        for i in selected:
-            self.table.setRangeSelected(QTableWidgetSelectionRange(i, 0, i, 3), True)
+                    cover = "lock" if item.get("locked") else key
+                    self.cover.setPixmap(icon(cover, colors[key], 74).pixmap(74, 74))
+        select_rows(self.table, selected)
         self.table.blockSignals(False)
         self.table.sync_controls()
         for idx in self.table.controls:
@@ -800,12 +801,13 @@ class Convert(QWidget):
             self.target.setCurrentIndex(self.outputs.index(default) if default in self.outputs else 0)
         self.intent = None
         self.target.blockSignals(False)
-        self.change()
+        self.change(active=active)
 
-    def change(self, *args):
+    def change(self, *args, active=None):
         if not self.items:
             return
-        active = self.current_items()
+        if active is None:
+            active = self.current_items()
         total = len(self.items)
         n = len(active)
         subset = n < total
@@ -820,7 +822,7 @@ class Convert(QWidget):
         imgs = kinds <= set(IMAGE)
         self.csv_input.set_scope(active, t)
         pdf = kinds == {"pdf"}
-        group = t in ("merge", "join", "animate")
+        group = t in COMBINED
         pdfout = kinds <= PDF_INPUTS and t in PDF_EXPORTS
         if self.display_target != t:
             transition(self.options.viewport(), -4)
@@ -860,7 +862,7 @@ class Convert(QWidget):
         self.direction.setVisible(t == "join")
         self.dims.setVisible(imgs)
         self.keep.setVisible(imgs)
-        lossy = t in ("jpg", "webp", "heic", "heif", "avif")
+        lossy = t in LOSSY
         self.compress.setVisible(pdfout)
         self.searchable.setVisible(pdfout)
         self.bookmarks.setVisible(pdfout and (locked or any(i.get("has_bookmarks") for i in active)))
@@ -868,7 +870,7 @@ class Convert(QWidget):
         self.res.setVisible(
             (pdfout and (not pdf or self.compress.isChecked())) or (not imgs and t in RASTER)
         )
-        self.strip.setVisible(imgs and t in ("jpg", "png", "webp", "avif", "heic", "heif", "tiff"))
+        self.strip.setVisible(imgs and t in WITH_EXIF)
         self.cut.setVisible(imgs and t in ("png", "webp", "avif", "tiff", "ico", "gif", "join"))
         self.limit.setVisible(imgs and lossy)
         self.compare_btn.setVisible(imgs and lossy)
@@ -907,7 +909,9 @@ class Convert(QWidget):
         else:
             msg = ""
         if t in ("pdf", "png", "jpg") and kinds <= set(COM_APPS["ms"]):
-            engines = {ENGINES[key] for k in kinds if (key := renderer(k, self.host.engine))}
+            engine = self.host.engine
+            has_lo = engine in ("auto", "lo") and bool(office())
+            engines = {ENGINES[key] for k in kinds if (key := renderer(k, engine, has_lo=has_lo))}
             msg = "  ·  ".join(filter(None, (msg, " / ".join(sorted(engines)))))
         over_merge = t == "merge" and page_count > MAX_PAGES
         over_file = (pdfout or t == "frames") and any((i.get("count") or 0) > MAX_PAGES for i in active)
@@ -980,8 +984,10 @@ class Convert(QWidget):
         self.review.setText("  ·  ".join(hints) if hints else "保留原文件，重名自动编号")
 
     def checkpoint(self, operation):
-        self.last_edit = self.items.copy(), self.indices(), self.whole_target, self.target.currentData()
+        selected = self.indices()
+        self.last_edit = self.items.copy(), selected, self.whole_target, self.target.currentData()
         self.restore.setText("撤销" + operation)
+        return selected
 
     def clear(self):
         self.checkpoint("移除")
@@ -997,16 +1003,14 @@ class Convert(QWidget):
                 self.table.scrollToItem(self.table.item(selected[0], 0))
 
     def remove(self):
-        self.checkpoint("移除")
-        for i in reversed(self.indices()):
+        for i in reversed(self.checkpoint("移除")):
             self.items.pop(i)
         self.refresh()
 
     def move(self, i, d):
         dest = i + d
         if 0 <= dest < len(self.items):
-            self.checkpoint("排序")
-            selected = [dest if x == i else i if x == dest else x for x in self.indices()]
+            selected = self.checkpoint("排序")
             table = self.table
             rect = QRect(0, table.rowViewportPosition(i), table.columnViewportPosition(3), table.rowHeight(i))
             layer = transition(table.viewport(), d * rect.height(), rect, TRAVEL)
@@ -1021,10 +1025,8 @@ class Convert(QWidget):
                 table.setItem(dest, col, first)
             for idx in (i, dest):
                 table.update_control(idx)
-            if set(selected) != set(self.indices()):
-                table.clearSelection()
-                for idx in selected:
-                    table.setRangeSelected(QTableWidgetSelectionRange(idx, 0, idx, 3), True)
+            if (i in selected) != (dest in selected):
+                select_rows(table, set(selected) ^ {i, dest})
             table.blockSignals(False)
             table.scrollToItem(table.item(dest, 0))
 
@@ -1107,28 +1109,31 @@ class Convert(QWidget):
 
     def submit_items(self, t, opts):
         active = self.current_items()
-        groups = [active] if t in ("merge", "animate", "join") else [[i] for i in active]
+        groups = [active] if t in COMBINED else ([item] for item in active)
+        stem = output_stem(self.name.text(), t)
+        folder = self.folder.text()
+        numbered = stem and t not in COMBINED and len(active) > 1
         jobs = []
-        for idx, group in enumerate(groups):
-            name = output_stem(self.name.text(), t)
-            if name and len(groups) > 1:
-                name += f"-{idx + 1:03}"
+        for idx, group in enumerate(groups, 1):
+            item = group[0]
+            name = f"{stem}-{idx:03}" if numbered else stem
             if not name:
-                name = Path(group[0]["path"]).stem + ("-合成" if len(group) > 1 else "")
+                name = Path(item["path"]).stem + ("-合成" if len(group) > 1 else "")
             params = opts.copy()
-            if not any(item.get("has_bookmarks") or item.get("locked") for item in group):
+            locked = any(x.get("locked") for x in group)
+            if not locked and not any(x.get("has_bookmarks") for x in group):
                 params["bookmarks"] = False
-            if group[0]["kind"] in COM_APPS["ms"] and t in ("pdf", "png", "jpg"):
+            if item["kind"] in COM_APPS["ms"] and t in ("pdf", "png", "jpg"):
                 params["engine"] = self.host.engine
-            if group[0]["kind"] == "csv":
+            if item["kind"] == "csv":
                 params.update(self.csv_input.options())
-            if not any(x.get("locked") for x in group):
+            if not locked:
                 params["pw"] = ""
             if t in PDF_EXPORTS and params["pw"]:
                 params["newpw"] = params["pw"]
-            if group[0]["kind"] == "pptx" and t in ("txt", "md"):
+            if item["kind"] == "pptx" and t in ("txt", "md"):
                 params.update(self.slides.options())
-            jobs.append(self.host.job(group, t, params, name, self.folder.text()))
+            jobs.append(self.host.job(group, t, params, name, folder))
         self.host.enqueue(jobs)
 
 
@@ -1211,12 +1216,13 @@ class Tasks(QWidget):
 
     def persist(self):
         if self.host.settings.value("remember", True, type=bool):
+            completed = (r for r in reversed(self.rows) if r["state"] == "已完成")
             records = [
                 {k: r[k] for k in ("title", "state", "before", "after", "note", "paths", "split") if k in r}
-                for r in self.rows
-                if r["state"] == "已完成"
+                for r in islice(completed, 60)
             ]
-            self.host.settings.setValue("history", json.dumps(records[-60:], ensure_ascii=False))
+            records.reverse()
+            self.host.settings.setValue("history", json.dumps(records, ensure_ascii=False))
         else:
             self.host.settings.remove("history")
 
@@ -1224,12 +1230,7 @@ class Tasks(QWidget):
         self.undo_rows = [r for r in self.rows if r["state"] not in ("等待中", "转换中")]
         self.rows = [r for r in self.rows if r["state"] in ("等待中", "转换中")]
         self.host.message("已清除记录，文件仍在原处", "撤销", self.restore_history)
-        self.table.setRowCount(0)
-        for i in range(len(self.rows)):
-            self.refresh(i, sync=False)
-        self.sync_summary()
-        self.persist()
-        self.selection()
+        self.rebuild_history()
 
     def restore_history(self):
         if not self.undo_rows:
@@ -1238,6 +1239,9 @@ class Tasks(QWidget):
         self.undo_rows = []
         if self.host.notice_fn == self.restore_history:
             self.host.close_notice()
+        self.rebuild_history()
+
+    def rebuild_history(self):
         self.table.setRowCount(0)
         for i in range(len(self.rows)):
             self.refresh(i, sync=False)
@@ -1250,8 +1254,10 @@ class Tasks(QWidget):
     def selection(self):
         selected = [self.rows[i] for i in self.selected() if i < len(self.rows)]
         good = [r for r in selected if r.get("paths")]
-        self.cancelbtn.setEnabled(any(r["state"] in ("转换中", "等待中") for r in selected))
-        self.retrybtn.setEnabled(any(r["state"] in ("失败", "已取消") and r.get("job") for r in selected))
+        cancel = any(r["state"] in ("转换中", "等待中") for r in selected)
+        retry = any(r["state"] in ("失败", "已取消") and r.get("job") for r in selected)
+        self.cancelbtn.setEnabled(cancel)
+        self.retrybtn.setEnabled(retry)
         self.undo_btn.setVisible(bool(self.undo_rows))
         count = sum(len(r["paths"]) for r in good)
         self.zipbtn.setText(f"打包 {count} 项" if self.width() < 500 else f"打包 {count} 个文件为 ZIP")
@@ -1266,43 +1272,34 @@ class Tasks(QWidget):
             transition(self, -5 if self.rows else 5)
         self.table.setVisible(bool(self.rows))
         self.empty.setVisible(not self.rows)
-        self.actions.layout().setDirection(
-            QBoxLayout.TopToBottom
-            if self.width() < 460
-            and len(selected) > 1
-            and good
-            and (self.cancelbtn.isEnabled() or self.retrybtn.isEnabled())
-            else QBoxLayout.LeftToRight
-        )
+        stacked = self.width() < 460 and len(selected) > 1 and good and (cancel or retry)
+        self.actions.layout().setDirection(QBoxLayout.TopToBottom if stacked else QBoxLayout.LeftToRight)
         self.actions.setVisible(bool(selected))
         self.clearbtn.setVisible(any(r["state"] not in ("等待中", "转换中") for r in self.rows))
         self.summary.setVisible(bool(self.rows) and self.width() >= 480)
         self.detail.setVisible(bool(self.rows))
         self.progress.setVisible(any(r["state"] == "转换中" for r in self.rows))
         if len(selected) > 1:
-            self.detail.setText(
-                f"已选 {len(selected)} 项，已完成 {len(good)} 项。"
-                + (f"只打包已完成的 {count} 个文件。" if count else "")
-            )
+            detail = f"已选 {len(selected)} 项，已完成 {len(good)} 项。"
+            if count:
+                detail += f"只打包已完成的 {count} 个文件。"
         elif selected:
             r = selected[0]
-            paths = r.get("paths", [])
-            self.detail.setText(
-                f"已选 {len(selected)} 项    "
-                + r["note"][:280]
-                + (f"\n{len(paths)} 个文件 · {paths[0]}" if paths else "")
-            )
+            detail = "已选 1 项    " + r["note"][:280]
+            if paths := r.get("paths"):
+                detail += f"\n{len(paths)} 个文件 · {paths[0]}"
         else:
-            self.detail.setText("双击已完成任务预览，按 Ctrl 或 Shift 多选后可打包。")
-        self.detail.setToolTip(self.detail.text())
+            detail = "双击已完成任务预览，按 Ctrl 或 Shift 多选后可打包。"
+        self.detail.setText(detail)
+        self.detail.setToolTip(detail)
 
     def refresh(self, i, sync=True):
         r = self.rows[i]
+        sizes = size(r["before"]) + (" → " + size(r["after"]) if r.get("after") else "")
         if self.table.isVisible() and i < self.table.rowCount():
             rect = self.table.visualItemRect(self.table.item(i, 1))
-            transition(self.table.viewport(), -3, rect)
-
-        sizes = size(r["before"]) + (" → " + size(r["after"]) if r.get("after") else "")
+            if rect.intersects(self.table.viewport().rect()):
+                transition(self.table.viewport(), -3, rect)
         fill(self.table, i, [r["title"], r["state"], sizes, r["note"]])
         if r["state"] in self.icons:
             self.table.item(i, 1).setIcon(self.icons[r["state"]])
@@ -1324,13 +1321,13 @@ class Tasks(QWidget):
     def next(self):
         if self.running is not None:
             return
-        self.running = next((r for r in self.rows if r["state"] == "等待中"), None)
-        if self.running is None:
+        index = next((i for i, r in enumerate(self.rows) if r["state"] == "等待中"), None)
+        if index is None:
             return
-        r = self.running
+        r = self.running = self.rows[index]
         r["state"] = "转换中"
         r["note"] = "正在本机处理"
-        self.refresh(self.rows.index(r))
+        self.refresh(index)
         self.progress.setValue(0)
         self.host.queue_status()
         self.worker = Worker(r["job"], self.host.timeout.value())
@@ -1374,7 +1371,8 @@ class Tasks(QWidget):
                 self.worker.stop.set()
             if r["state"] == "等待中":
                 r.update(state="已取消", note="未执行")
-                self.refresh(i)
+                self.refresh(i, sync=False)
+        self.sync_summary()
         self.host.queue_status()
 
     def retry(self):
@@ -1390,7 +1388,8 @@ class Tasks(QWidget):
                         params["newpw"] = pw
                     params["pw"] = pw
                 r.update(state="等待中", note="")
-                self.refresh(i)
+                self.refresh(i, sync=False)
+        self.sync_summary()
         self.next()
 
     def restart(self, record):
@@ -1663,7 +1662,8 @@ class Window(QMainWindow):
             r.addWidget(lbl("需要以上缺少的功能时，请解压完整版并保留同级文件夹。", "muted", True))
         if self.engine in COM_APPS and not any(registered(p) for p in COM_APPS[self.engine].values()):
             self.engine = "auto"
-        if self.engine == "lo" and not office():
+        libreoffice = office()
+        if self.engine == "lo" and not libreoffice:
             self.engine = "auto"
         self.engine_choice = combo(list(ENGINES.values()), list(ENGINES).index(self.engine))
         self.engine_choice.currentIndexChanged.connect(self.change_engine)
@@ -1673,8 +1673,8 @@ class Window(QMainWindow):
             names = [name for name, progid in zip(("文字", "表格", "演示"), apps.values()) if registered(progid)]
             r.addWidget(row(ENGINES[key], None, lbl(" / ".join(names) or "未检测到", "muted")))
             self.engine_choice.model().item(list(ENGINES).index(key)).setEnabled(bool(names))
-        self.engine_choice.model().item(1).setEnabled(bool(office()))
-        r.addWidget(row("LibreOffice", None, lbl("可用" if office() else "未检测到", "muted")))
+        self.engine_choice.model().item(1).setEnabled(bool(libreoffice))
+        r.addWidget(row("LibreOffice", None, lbl("可用" if libreoffice else "未检测到", "muted")))
         r.addWidget(lbl("自动按 LibreOffice、Microsoft Office、WPS 的顺序选择。后两者会调用本机程序打开 DOCX、XLSX、PPTX 的临时副本，请仅处理可信文件。", "muted", True))
         other = QWidget()
         advanced = box(other, g=12)
@@ -1687,7 +1687,7 @@ class Window(QMainWindow):
         self.timeout = spin(self.settings.value("timeout", 300, type=int), 3600, " 秒", 10)
         self.timeout.valueChanged.connect(lambda v: self.settings.setValue("timeout", v))
         advanced.addWidget(row("单个任务最长等待", None, self.timeout))
-        advanced.addWidget(lbl("LibreOffice  " + str(office() or "未安装"), "muted", True))
+        advanced.addWidget(lbl("LibreOffice  " + str(libreoffice or "未安装"), "muted", True))
         advanced.addWidget(
             lbl(
                 "Ctrl + O  选择文件     Ctrl + 1 至 6  切换页面     Ctrl + S  保存副本     Ctrl + Z  撤销",
@@ -2137,11 +2137,16 @@ class Window(QMainWindow):
 
     def enqueue(self, jobs, saved=None, *, queue_key=None):
         try:
+            previous = object()
             for j in jobs:
                 safe_name(j["name"])
-                if not Path(j["folder"]).is_absolute():
+                folder = j["folder"]
+                if folder == previous:
+                    continue  # Each publish still resolves the destination afresh.
+                if not Path(folder).is_absolute():
                     raise FormaError(OUTPUT_FOLDER)
-                local(j["folder"])
+                local(folder)
+                previous = folder
         except (OSError, ValueError, RuntimeError) as e:
             self.message("未能添加任务 · " + error_text(e))
             return False
@@ -2203,7 +2208,7 @@ class Window(QMainWindow):
         layout.addWidget(hint)
 
         def show_quality(i):
-            qual.setVisible(RASTER[i] in ("jpg", "webp", "avif", "heic", "heif"))
+            qual.setVisible(RASTER[i] in LOSSY)
             note = (
                 "透明部分会变白。选择 PNG 可保留透明背景。"
                 if RASTER[i] in ("jpg", "bmp") and im.getextrema()[3][0] < 255

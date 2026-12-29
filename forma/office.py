@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from contextlib import suppress
 
-from . import pdf, sheets
+from . import sheets
 from .core import COM_APPS, ENGINES, SLIDE, WORD, office, read_text, renderer, require
 from .errors import FormaError
 
@@ -204,6 +204,30 @@ def to_word(soup):
     return d
 
 
+def paragraph(text, target, level=0):
+    if target == "html":
+        tag = f"h{level}" if level else "p"
+        return f"<{tag}>{html.escape(text)}</{tag}>"
+    if target == "md":
+        return ("#" * level + " " if level else "") + html.escape(text) + "\n"
+    return text
+
+
+def document_text(lines, target):
+    body = "\n".join(lines)
+    if target == "html":
+        return '<!doctype html><html><head><meta charset="utf-8"></head><body>' + body + "</body></html>"
+    return body
+
+
+def from_plain(path, target):
+    # The old HTML → Word route dropped blank paragraphs but kept all spacing
+    # inside non-blank lines. Retain the XML restriction on noncharacters.
+    text = read_text(path)
+    require("\ufffe" not in text and "\uffff" not in text, "文本包含不支持的字符，请清理后重试。")
+    return document_text((paragraph(line, target) for line in text.splitlines() if line.strip()), target)
+
+
 def from_word(d, target):
     from docx.table import Table
 
@@ -229,38 +253,39 @@ def from_word(d, target):
                 data.insert(1, "|" + "---|" * len(rows[0]))
                 lines.extend(data + [""])
         else:
-            s = block.text
-            style = block.style.name if block.style else ""
+            style = block.style if target != "txt" else None
+            style = style.name if style else ""
             level = int(style[-1]) if style.startswith("Heading ") and style[-1].isdigit() else 0
-            if target == "html":
-                tag = f"h{level}" if level else "p"
-                lines.append(f"<{tag}>{html.escape(s)}</{tag}>")
-            elif target == "md":
-                lines.extend([("#" * level + " " if level else "") + html.escape(s), ""])
-            else:
-                lines.append(s)
-    return (
-        ('<!doctype html><html><head><meta charset="utf-8"></head><body>' if target == "html" else "")
-        + "\n".join(lines)
-        + ("</body></html>" if target == "html" else "")
-    )
+            lines.append(paragraph(block.text, target, level))
+    return document_text(lines, target)
 
 
 def convert(p, k, target, o, out, progress, work):
-    from docx import Document
-
     progress(12)
     src = work / ("input." + k)
-    d = None
     note = ""
+    if k not in ("txt", "md", "html", "csv"):
+        shutil.copyfile(p, src)
+    if target in ("md", "txt", "html") and k in WORD:
+        progress(25)
+        if k == "txt":
+            result = from_plain(p, target)
+        elif k in ("md", "html"):
+            result = from_word(to_word(clean_markup(p, k)), target)
+        else:
+            from docx import Document
+
+            result = from_word(Document(src if k == "docx" else run_lo(src, "docx", work)), target)
+        out(target).write_text(result, encoding="utf-8")
+        return "正文和表格重排，不含嵌图、公式、页眉页脚"
     if k in ("txt", "md", "html"):
         d = to_word(clean_markup(p, k))
+        note = "保留基础文字结构，已过滤脚本和图片引用"
         if target == "docx":
             d.save(out("docx"))
-            return "保留基础文字结构，已过滤脚本和图片引用"
+            return note
         src = work / "input.docx"
         d.save(src)
-        note = "保留基础文字结构，已过滤脚本和图片引用"
     elif k == "csv":
         auto = o.get("csv_auto_types", False)
         require(type(auto) is bool and (not auto or target == "xlsx"), "请选择有效的 CSV 导入方式。")
@@ -272,14 +297,7 @@ def convert(p, k, target, o, out, progress, work):
         if literal:
             progress(25)
             return sheets.import_csv(src, out)
-    else:
-        shutil.copyfile(p, src)
     progress(25)
-    if target in ("md", "txt", "html") and k in WORD:
-        if d is None:
-            d = Document(src if k == "docx" else run_lo(src, "docx", work))
-        out(target).write_text(from_word(d, target), encoding="utf-8")
-        return "正文和表格重排，不含嵌图、公式、页眉页脚"
     if k == "xlsx" and target == "csv":
         if "csv_sheets" in o or not office() or not sheets.visible_first(sheets.worksheet_info(src)):
             return sheets.export_csv(src, o.get("csv_sheets", 1), out, progress)
@@ -288,6 +306,8 @@ def convert(p, k, target, o, out, progress, work):
 
         return extract_text(src, out(target), target, o, progress)
     if k in SLIDE and target in ("png", "jpg"):
+        from . import pdf
+
         slides = render_pdf(src, work, o.get("engine", "auto"))
         return pdf.convert([slides], ["pdf"], target, o, out, progress)
     if target == "pdf":

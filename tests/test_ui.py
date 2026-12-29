@@ -270,6 +270,82 @@ def test_pdf_scope_undo_preview(win, app, tmp_path):
         assert len(part) == 1 and "original 1" in part[0].get_text()
 
 
+def test_disjoint_selection_survives_move_remove_and_restore(win):
+    home = win.home
+    items = [dict(path=f"{i}.png", kind="png", bytes=100) for i in range(12)]
+    home.loaded(dict(items=items))
+    rows = [0, 1, 2, 5, 8, 9, 10]
+    home.refresh(rows)
+    home.move(2, 1)
+    assert home.indices() == [0, 1, 3, 5, 8, 9, 10]
+    assert home.current_items() == [items[i] for i in rows]
+    home.restore_files()
+    assert home.indices() == rows
+    home.remove()
+    assert home.items == [item for i, item in enumerate(items) if i not in rows]
+    home.restore_files()
+    assert home.items == items and home.indices() == rows
+    home.refresh()
+    assert not home.indices()
+
+
+def test_batch_checks_each_name_and_new_destination_before_enqueue(win, tmp_path, monkeypatch):
+    checked = []
+    local = ui.local
+
+    def track(path):
+        checked.append(path)
+        return local(path)
+
+    monkeypatch.setattr(ui, "local", track)
+    job = dict(name="first", folder=str(tmp_path))
+    other = str(tmp_path / "other")
+    assert not win.enqueue([job, dict(job, name="second"), dict(job, folder=other), dict(job, folder="relative")])
+    assert checked == [str(tmp_path), other] and not win.tasks.rows
+    assert not win.enqueue([job, dict(job, name="../invalid")])
+    assert not win.tasks.rows
+
+
+def test_history_keeps_last_sixty_completed_in_order(win):
+    import json
+
+    tasks = win.tasks
+    tasks.rows = [
+        dict(title=str(i), state="已完成" if i % 2 else "已取消", job={"pw": "secret"}) for i in range(140)
+    ]
+    tasks.persist()
+    history = json.loads(win.settings.value("history"))
+    assert history == [dict(title=str(i), state="已完成") for i in range(21, 140, 2)]
+
+
+def test_bulk_cancel_and_retry_keep_selection_and_sync_once(win, monkeypatch):
+    tasks = win.tasks
+    for i in range(30):
+        tasks.add(dict(title=str(i), state="等待中", job={"target": "jpg"}, note="", before=10), sync=False)
+    tasks.sync_summary()
+    tasks.table.selectAll()
+    calls = []
+    sync = tasks.sync_summary
+
+    def counted():
+        calls.append(True)
+        sync()
+
+    monkeypatch.setattr(tasks, "sync_summary", counted)
+    monkeypatch.setattr(tasks, "next", lambda: None)
+    for action, state, note in [(tasks.cancel, "已取消", "未执行"), (tasks.retry, "等待中", "")]:
+        calls.clear()
+        action()
+        assert len(calls) == 1
+        assert tasks.selected() == list(range(30))
+        assert tasks.retrybtn.isEnabled() == (state == "已取消")
+        assert tasks.cancelbtn.isEnabled() == (state == "等待中")
+        for i, row in enumerate(tasks.rows):
+            assert row["state"] == tasks.table.item(i, 1).text() == state
+            assert row["note"] == tasks.table.item(i, 3).toolTip() == note
+    tasks.cancel()
+
+
 def test_cancel_then_resume(win, app, tmp_path):
     p = tmp_path / "large.png"
     Image.new("RGB", (550, 600), "teal").save(p)

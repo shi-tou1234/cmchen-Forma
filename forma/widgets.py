@@ -3,7 +3,9 @@
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QEventLoop, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import (
+    QByteArray, QEventLoop, QItemSelection, QItemSelectionModel, QSize, Qt, QThread, QTimer, QUrl, Signal,
+)
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -294,6 +296,22 @@ def combo(values, index=0):
     w.addItems(values)
     w.setCurrentIndex(index)
     return w
+
+
+def select_rows(view, rows):
+    """Apply contiguous runs together, without moving the current item."""
+    ordered = sorted(rows)
+    selection = QItemSelection()
+    if ordered:
+        index = view.model().index
+        first = last = ordered[0]
+        for i in ordered:
+            if i > last + 1:
+                selection.select(index(first, 0), index(last, 0))
+                first = i
+            last = i
+        selection.select(index(first, 0), index(last, 0))
+    view.selectionModel().select(selection, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
 
 
 def focus_input(field):
@@ -602,28 +620,29 @@ def probe(parent, paths, view="", *, on_error=None, checks=None, **opts):
     return task.result
 
 
+def _show_preview(dialog):
+    try:
+        dialog.exec()
+    finally:
+        dialog.deleteLater()
+
+
 def preview_images(parent, data=None, *, series=()):
     from .imagepreview import ImagePreview
 
-    dialog = ImagePreview(parent, data, series=series)
-    dialog.exec()
-    dialog.deleteLater()
+    _show_preview(ImagePreview(parent, data, series=series))
 
 
 def preview_text(parent, series):
     from .textpreview import TextPreview
 
-    dialog = TextPreview(parent, series)
-    dialog.exec()
-    dialog.deleteLater()
+    _show_preview(TextPreview(parent, series))
 
 
 def preview_csv(parent, series):
     from .csvpreview import CSVPreview
 
-    dialog = CSVPreview(parent, series)
-    dialog.exec()
-    dialog.deleteLater()
+    _show_preview(CSVPreview(parent, series))
 
 
 def preview(parent, path, pw="", *, series=(), source=None):
@@ -656,9 +675,7 @@ def preview(parent, path, pw="", *, series=(), source=None):
             dialog.load_error(issues[0])
         else:
             dialog.display(data)
-        dialog.exec()
-        dialog.deleteLater()
-        return
+        return _show_preview(dialog)
     if kind in IMAGE:
         return preview_images(parent, data)
     dialog = QDialog(parent)
@@ -684,5 +701,4 @@ def preview(parent, path, pw="", *, series=(), source=None):
             btn("打开所在目录", lambda: open_folder(path)),
         )
     )
-    dialog.exec()
-    dialog.deleteLater()
+    _show_preview(dialog)

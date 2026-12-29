@@ -26,13 +26,14 @@ def opened(stack, path, pw="", *, kind="pdf", page=0):
     return doc
 
 
-def render(page, dpi=144, width=0, height=0):
+def render(page, dpi=144, width=0, height=0, *, rgba=True):
     if height:
         width = min(width, max(1, int(height * page.rect.width / page.rect.height)))
     scale = width / page.rect.width if width else dpi / 72
     check_pixels(round(page.rect.width * scale), round(page.rect.height * scale))
     pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
-    return images.Image.frombytes("RGB", (pix.width, pix.height), pix.samples).convert("RGBA")
+    image = images.Image.frombytes("RGB", (pix.width, pix.height), pix.samples_mv)
+    return image.convert("RGBA") if rgba else image
 
 
 def preview_page(doc, item, opts, progress):
@@ -200,12 +201,13 @@ def annotate(page, o, stamp):
 
 
 def text_export(doc, target, o, out, progress):
-    from docx import Document
-    from docx.oxml.ns import qn
-
     result = []
-    word = Document() if target == "docx" else None
-    if word:
+    word = None
+    if target == "docx":
+        from docx import Document
+        from docx.oxml.ns import qn
+
+        word = Document()
         f = word.styles["Normal"]
         f.font.name = "Calibri"
         f.element.rPr.rFonts.set(qn("w:eastAsia"), "微软雅黑")
@@ -390,7 +392,7 @@ def convert(paths, kinds, target, o, out, progress):
                 for t in p.find_tables().tables:
                     tables.append(t.extract())
             else:
-                images.save(render(p, o.get("dpi", 144)), out(target, suffix), target, o)
+                images.save(render(p, o.get("dpi", 144), rgba=target != "jpg"), out(target, suffix), target, o)
         if target == "csv":
             require(tables, "未检测到线框表格，扫描表格不支持结构还原")
             with out("csv").open("w", newline="", encoding="utf-8-sig") as f:

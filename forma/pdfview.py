@@ -3,7 +3,7 @@
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QItemSelectionModel, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QIcon,
@@ -46,6 +46,7 @@ from .widgets import (
     probe,
     row,
     scroll,
+    select_rows,
     spin,
     warn,
 )
@@ -476,8 +477,7 @@ class PDFView(QWidget):
         for ref in plan:
             self.pages.addItem(self.entry(*ref))
         self.pages.setCurrentRow(current, QItemSelectionModel.NoUpdate)
-        for i in selected:
-            self.pages.item(i).setSelected(True)
+        select_rows(self.pages, selected)
         self.pages.blockSignals(False)
         self.buttons()
         self.selected()
@@ -684,11 +684,7 @@ class PDFView(QWidget):
         if not rows:
             return
         pages = self.pages
-        chosen = QItemSelection()
-        for i in sorted(rows):
-            index = pages.model().index(i, 0)
-            chosen.select(index, index)
-        pages.selectionModel().select(chosen, QItemSelectionModel.ClearAndSelect)
+        select_rows(pages, rows)
         pages.setCurrentRow(min(rows), QItemSelectionModel.NoUpdate)
         self.page_range.clear()
         if self.host.notice.isVisible() and not self.host.dismiss.isActive():
@@ -704,13 +700,10 @@ class PDFView(QWidget):
             self.host.close_notice()
 
     def invert(self):
-        model = self.pages.model()
-        inverse = QItemSelection()
-        for i in range(self.pages.count()):
-            if not self.pages.item(i).isSelected():
-                index = model.index(i, 0)
-                inverse.select(index, index)
-        self.pages.selectionModel().select(inverse, QItemSelectionModel.ClearAndSelect)
+        # Qt can revive a toggled selection on the next setCurrentRow().
+        rows = set(range(self.pages.count()))
+        rows.difference_update(index.row() for index in self.pages.selectedIndexes())
+        select_rows(self.pages, rows)
 
     def move(self, d):
         ids = self.pages.selectedIndexes()

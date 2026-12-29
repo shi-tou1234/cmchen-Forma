@@ -11,7 +11,7 @@ from pathlib import Path
 from defusedxml import ElementTree as ET
 from PIL import ExifTags, Image, ImageChops, ImageOps
 
-from .core import HEIF, MAX_PAGES, MAX_PIXELS, check_pixels, require, size
+from .core import HEIF, LOSSY, MAX_PAGES, MAX_PIXELS, WITH_EXIF, check_pixels, require, size
 from .errors import BAD_IMAGE, FormaError
 from .sources import require_current
 
@@ -42,7 +42,7 @@ Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
 def light(im):
     bg = Image.new("RGB", im.size, "white")
-    bg.paste(im, mask=im.getchannel("A"))
+    bg.paste(im, mask=im)
     return bg
 
 
@@ -125,6 +125,15 @@ class PageReader:
         return tiff_page(self.source, index)
 
 
+def open_raster(path):
+    return Image.open(path, formats=["PNG", "JPEG", "GIF", "WEBP", "BMP", "TIFF", "AVIF", "ICO"])
+
+
+def oriented_rgba(image):
+    ImageOps.exif_transpose(image, in_place=True)
+    return image.convert("RGBA")
+
+
 def raster_flags(image):
     return {
         "alpha": "A" in image.getbands() or "transparency" in image.info,
@@ -156,11 +165,11 @@ def load(p, k, width=0, *, details=None):
         doc = PSDImage.open(p)
         require(doc.has_preview(), "请用兼容模式保存 PSD/PSB 合成预览")
         return doc.topil().convert("RGBA")
-    with Image.open(p, formats=["PNG", "JPEG", "WEBP", "AVIF", "BMP", "TIFF", "GIF", "ICO"]) as im:
+    with open_raster(p) as im:
         check_pixels(*im.size)
         if details is not None:
             details.update(raster_flags(im))
-        return ImageOps.exif_transpose(im).convert("RGBA")
+        return oriented_rgba(im)
 
 
 def preview(path, kind, details):
@@ -232,15 +241,12 @@ def save(im, dest, fmt, o):
     quality = o.get("quality", 88)
     limit = o.get("kb", 0) * 1024
     extra = {}
-    if (
-        not o.get("strip", True)
-        and im.info.get("exif")
-        and fmt in ("jpg", "webp", "png", "heic", "heif", "avif", "tiff")
-    ):
-        extra["exif"] = im.info["exif"]
-    if im.info.get("icc_profile") and fmt in ("jpg", "webp", "png", "tiff", "avif", "heic", "heif"):
-        extra["icc_profile"] = im.info["icc_profile"]
-    if fmt in ("jpg", "bmp"):
+    if fmt in WITH_EXIF:
+        if not o.get("strip", True) and im.info.get("exif"):
+            extra["exif"] = im.info["exif"]
+        if im.info.get("icc_profile"):
+            extra["icc_profile"] = im.info["icc_profile"]
+    if fmt in ("jpg", "bmp") and im.mode != "RGB":
         im = light(im)
     im.info.clear()
     if fmt == "ico":
@@ -259,18 +265,19 @@ def save(im, dest, fmt, o):
             n = dest.stat().st_size
             return "未达到目标，实际 " + size(n) if limit and n > limit else ""
 
+    lossy = fmt in LOSSY
+    if fmt == "avif":
+        extra["max_threads"] = 4
+
     def encode(q):
         buf = io.BytesIO()
-        opts = extra.copy()
-        if fmt in ("jpg", "webp", "avif", "heic", "heif"):
-            opts["quality"] = q
-        if fmt == "avif":
-            opts["max_threads"] = 4
-        im.save(buf, format={"jpg": "JPEG", "heic": "HEIF"}.get(fmt, fmt.upper()), **opts)
+        if lossy:
+            extra["quality"] = q
+        im.save(buf, format="JPEG" if fmt == "jpg" else fmt.upper(), **extra)
         return buf.getvalue()
 
     best = encode(quality)
-    if limit and len(best) > limit and fmt in ("jpg", "webp", "avif", "heic", "heif"):
+    if lossy and limit and len(best) > limit:
         a, b = 1, quality - 1
         while a <= b:
             mid = (a + b) // 2
@@ -286,11 +293,14 @@ def save(im, dest, fmt, o):
     return "未达到目标，实际 " + size(len(best)) if limit and len(best) > limit else ""
 
 
+def save_gif(path, frames, duration, loop=0):
+    frames[0].save(path, save_all=True, append_images=frames[1:], duration=duration, loop=loop, disposal=2)
+    return ""
+
+
 def convert(paths, kinds, target, o, out, progress):
     multi = target in ("join", "animate")
     frames = []
-    times = []
-    note = ""
     total = 0
     for idx, (p, k) in enumerate(zip(paths, kinds)):
         progress(5 + int(80 * idx / len(paths)))
@@ -306,6 +316,7 @@ def convert(paths, kinds, target, o, out, progress):
             with Image.open(p) as gif:
                 check_pixels(*gif.size)
                 require(gif.n_frames <= 1000, "最多处理 1000 帧")
+                times = []
                 for i in range(gif.n_frames):
                     gif.seek(i)
                     frame = edit(gif.convert("RGBA"), o)
@@ -317,21 +328,10 @@ def convert(paths, kinds, target, o, out, progress):
                         require(total <= 100_000_000, "动画总像素过大")
                         frames.append(frame)
                         times.append(gif.info.get("duration", 100))
-                if target == "frames":
-                    return ""
-                frames[0].save(
-                    out("gif"),
-                    save_all=True,
-                    append_images=frames[1:],
-                    duration=times,
-                    loop=gif.info.get("loop", 0),
-                    disposal=2,
-                )
-                return ""
+                return save_gif(out("gif"), frames, times, gif.info.get("loop", 0)) if frames else ""
         im = edit(load(p, k, o.get("width", 0)), o)
         if not multi:
-            if k == "gif":
-                note = "静态输出取第一帧"
+            note = "静态输出取第一帧" if k == "gif" else ""
             return " · ".join(filter(None, [note, save(im, out(target), target, o)]))
         total += im.width * im.height
         require(total <= 100_000_000, "总像素过大，请先缩小尺寸")
@@ -351,13 +351,7 @@ def convert(paths, kinds, target, o, out, progress):
                 x += im.width
         return save(canvas, out("png"), "png", o)
     require(w * h * len(frames) <= 100_000_000, "动画画布过大")
-    seq = [ImageOps.pad(im, (w, h), color=(0, 0, 0, 0)) for im in frames]
-    seq[0].save(
-        out("gif"),
-        save_all=True,
-        append_images=seq[1:],
-        duration=o.get("duration", 300),
-        loop=0,
-        disposal=2,
-    )
-    return ""
+    for i, im in enumerate(frames):
+        if im.size != (w, h):
+            frames[i] = ImageOps.pad(im, (w, h), color=(0, 0, 0, 0))
+    return save_gif(out("gif"), frames, o.get("duration", 300))

@@ -214,6 +214,10 @@ def test_ranges(win, app, tmp_path):
     pdf.page_range.setText("3-1")
     pdf.select_range()
     assert sorted(i.row() for i in pdf.pages.selectedIndexes()) == [0, 2]
+    pdf.invert()
+    assert [i.row() for i in pdf.pages.selectedIndexes()] == [1]
+    pdf.invert()
+    assert sorted(i.row() for i in pdf.pages.selectedIndexes()) == [0, 2]
     pdf.only.setChecked(True)
     pdf.folder.setText(str(tmp_path))
     (result,) = saved_files(win, app, pdf.save_btn)

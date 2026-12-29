@@ -198,6 +198,58 @@ def test_bad(tmp_path):
     assert Document(out).paragraphs[0].text == "Hello"
 
 
+@pytest.mark.parametrize("target", ["md", "html"])
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "gb18030"])
+def test_plain_export_matches_word_round_trip(tmp_path, target, encoding, monkeypatch):
+    from forma import office as bridge
+
+    path = tmp_path / "plain.txt"
+    text = "  甲\t 乙 &amp; <script> '0042'  \r\n\t\n\u3000\r丙\v丁\f戊\u2028己\u2029末行🌼"
+    original = text.encode(encoding)
+    path.write_bytes(original)
+    assert detect(path) == "txt"
+    legacy = bridge.to_word(bridge.clean_markup(path, "txt"))
+    expected = bridge.from_word(legacy, target)
+    monkeypatch.setattr(bridge, "to_word", lambda *_: pytest.fail("unexpected Word conversion"))
+    result, = convert(tmp_path, path, target)
+    assert result.read_text(encoding="utf-8") == expected
+    assert "&lt;script&gt;" in expected and "&amp;amp;" in expected
+    assert path.read_bytes() == original
+
+
+def test_plain_export_keeps_empty_and_xml_guards(tmp_path):
+    path = tmp_path / "blank.txt"
+    path.write_text(" \t\n\u3000\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="输出为空"):
+        convert(tmp_path, path, "md")
+    page, = convert(tmp_path, path, "html")
+    assert "<body></body>" in page.read_text(encoding="utf-8")
+    for char in ("\ufffe", "\uffff", "\x07"):
+        path.write_text("text" + char, encoding="utf-8")
+        with pytest.raises(ValueError):
+            convert(tmp_path, path, "md")
+
+
+def test_office_lookup_is_local_to_one_selection(tmp_path, monkeypatch):
+    from forma import core
+
+    monkeypatch.setattr(core, "HOME", tmp_path)
+    monkeypatch.setenv("PROGRAMFILES", str(tmp_path))
+    monkeypatch.setattr(core, "registered", lambda _: False)
+    searches = []
+    monkeypatch.setattr(core.shutil, "which", lambda name: searches.append(name))
+    bundled = tmp_path / "LibreOffice/program/soffice.exe"
+    bundled.parent.mkdir(parents=True)
+    bundled.touch()
+    kinds = ["docx", "xlsx", "pptx"]
+    assert core.choices(kinds) == ["pdf"] and not searches
+    fallback = bundled.rename(tmp_path / "soffice.exe")
+    assert core.choices(kinds) == [] and searches == ["soffice"]
+    monkeypatch.setattr(core.shutil, "which", lambda _: str(fallback))
+    assert core.choices(kinds) == ["pdf"]
+    assert core.choices(kinds, "ms") == []
+
+
 @pytest.mark.skipif(not office(), reason="optional LibreOffice")
 @pytest.mark.parametrize(
     "kind,outputs",

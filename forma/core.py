@@ -20,6 +20,9 @@ HOME = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__
 DATA = Path(getattr(sys, "_MEIPASS", HOME)) / "assets"
 TESS = DATA / "tessdata"
 RASTER = "png jpg webp avif heic heif bmp tiff gif ico".split()
+LOSSY = ("jpg", "webp", "avif", "heic", "heif")
+WITH_EXIF = LOSSY + ("png", "tiff")
+COMBINED = ("merge", "join", "animate")
 HEIF = HOME / "HEIF/HEIF.exe" if getattr(sys, "frozen", False) else HOME / "heif_tool.py"
 if not HEIF.is_file():
     RASTER = [k for k in RASTER if k not in ("heic", "heif")]
@@ -212,14 +215,17 @@ def local(path):
 
 
 def office():
+    # PATH can contain many slow locations. Search it only as a fallback.
     for exe in [
         HOME / "LibreOffice/program/soffice.exe",
         Path(os.environ.get("PROGRAMFILES", "/")) / "LibreOffice/program/soffice.exe",
         Path("/Applications/LibreOffice.app/Contents/MacOS/soffice"),
-        shutil.which("soffice"),
     ]:
-        if exe and Path(exe).is_file():
-            return Path(exe).resolve()
+        if exe.is_file():
+            return exe.resolve()
+    fallback = shutil.which("soffice")
+    if fallback and Path(fallback).is_file():
+        return Path(fallback).resolve()
 
 
 ENGINES = {"auto": "自动选择", "lo": "LibreOffice", "ms": "Microsoft Office", "wps": "WPS Office"}
@@ -242,8 +248,8 @@ def registered(progid):
         return False
 
 
-def renderer(kind, engine="auto"):
-    if engine in ("auto", "lo") and office():
+def renderer(kind, engine="auto", *, has_lo=None):
+    if engine in ("auto", "lo") and (office() if has_lo is None else has_lo):
         return "lo"
     for key, apps in COM_APPS.items():
         if engine in ("auto", key) and kind in apps and registered(apps[kind]):
@@ -251,42 +257,41 @@ def renderer(kind, engine="auto"):
     return None
 
 
-def targets(k, engine="auto"):
+def targets(k, engine="auto", *, has_lo=None):
     if k in IMAGE:
         return RASTER + ["pdf"] + (["frames"] if k in ("gif", "tiff") else [])
     if k == "pdf":
         return PDFOUT.copy()
-    if k in DOCS:
-        if office():
-            group = WORD if k in WORD else SHEET if k in SHEET else SLIDE + ["png", "jpg"]
-            result = ["pdf"] + [x for x in group if x != k]
-            if k in COM_APPS["ms"] and not renderer(k, engine):
-                result = [x for x in result if x not in ("pdf", "png", "jpg")]
-        else:
-            basic = ["txt", "md", "html", "docx"]
-            result = [x for x in basic if x != k] if k in basic else []
-            if k in ("xlsx", "csv"):
-                result.append("csv" if k == "xlsx" else "xlsx")
-            if renderer(k, engine):
-                result.insert(0, "pdf")
-                if k == "pptx":
-                    result.extend(["png", "jpg"])
-        if k == "pptx":
-            result.extend(["txt", "md"])
-        return result
-    return []
+    if k not in DOCS:
+        return []
+    if has_lo is None:
+        has_lo = bool(office())
+    groups = (WORD, SHEET, SLIDE) if has_lo else (("txt", "md", "html", "docx"), ("xlsx", "csv"))
+    group = next((g for g in groups if k in g), ())
+    result = [x for x in group if x != k]
+    # Only Office formats supported by COM follow the user's engine selection.
+    if (has_lo and k not in COM_APPS["ms"]) or renderer(k, engine, has_lo=has_lo):
+        result.insert(0, "pdf")
+        if k in SLIDE:
+            result.extend(["png", "jpg"])
+    if k == "pptx":
+        result.extend(["txt", "md"])
+    return result
 
 
 def choices(kinds, engine="auto"):
     if not kinds:
         return []
-    common = targets(kinds[0], engine)
-    for k in set(kinds) - {kinds[0]}:
-        allowed = targets(k, engine)
+    # Share detection only within this calculation. Recheck on the next action.
+    unique = set(kinds)
+    has_lo = not unique.isdisjoint(DOCS) and bool(office())
+    common = targets(kinds[0], engine, has_lo=has_lo)
+    for k in unique - {kinds[0]}:
+        allowed = targets(k, engine, has_lo=has_lo)
         common = [x for x in common if x in allowed]
     if len(kinds) > 1:
         if all(k in IMAGE for k in kinds):
-            common = ["merge", "join", "animate"] + common
+            common = [*COMBINED, *common]
         elif PDF_INPUTS.issuperset(kinds):
             common = ["merge"] + common
     return common

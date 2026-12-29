@@ -21,7 +21,7 @@ def no_file_picker(monkeypatch):
     monkeypatch.setattr(QInputDialog, "getItem", lambda *args: ("", False))
 
 
-@pytest.mark.parametrize("view", ["preview", "image"])
+@pytest.mark.parametrize("view", ["", "preview", "image"])
 def test_preview_reads_raster_once_and_only_the_editor_needs_exif(tmp_path, monkeypatch, view):
     path = tmp_path / "有方向的图片.jpg"
     exif = Image.Exif()
@@ -37,9 +37,14 @@ def test_preview_reads_raster_once_and_only_the_editor_needs_exif(tmp_path, monk
         return original_open(source, *args, **kwargs)
 
     monkeypatch.setattr(Image, "open", track)
-    job = dict(paths=[path], target="probe", options=dict(view=view))
+    job = dict(paths=[path], target="probe", options=dict(view=view, cover=not view))
     info = execute(job, tmp_path)["items"][0]
     assert reads == [path]
+    if not view:
+        assert info["dims"] == [120, 80]
+        with original_open(tmp_path / "cover.png") as cover:
+            assert cover.size == (80, 120)
+        return
     assert info["dims"] == [80, 120] and not info["animated"] and not info["alpha"]
     if view == "image":
         assert info["meta"]["Make"] == "Test camera"
